@@ -12,9 +12,9 @@ from collections.abc import Callable
 
 import torch
 from torch import Tensor
-from transformers import DynamicCache
+from transformers import Cache, DynamicCache
 
-MakeCache = Callable[[], DynamicCache]
+MakeCache = Callable[[], Cache]
 
 
 def read_context(model, ids: Tensor, cache, chunk: int = 512) -> Tensor:
@@ -26,7 +26,13 @@ def read_context(model, ids: Tensor, cache, chunk: int = 512) -> Tensor:
 
 def cache_nbytes(cache) -> int:
     """Số byte của tất cả Key và Value đang lưu trong cache."""
-    return sum(layer.keys.nbytes + layer.values.nbytes for layer in cache.layers)
+    total = 0
+    for layer in cache.layers:
+        if hasattr(layer, "nbytes"):  # cache nén của ta tự biết đếm
+            total += layer.nbytes
+        else:
+            total += layer.keys.nbytes + layer.values.nbytes
+    return total
 
 
 @torch.inference_mode()
