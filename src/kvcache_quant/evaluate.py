@@ -19,9 +19,10 @@ MakeCache = Callable[[], Cache]
 
 def read_context(model, ids: Tensor, cache, chunk: int = 512) -> Tensor:
     """Feed `ids` [1, n] to the model in chunks; return the scores for the next token."""
-    for part in ids.split(chunk, dim=1):
-        out = model(part, cache=cache, use_cache=True, logits_to_keep=1)
-    return out.logits[:, -1]
+    *earlier, last = ids.split(chunk, dim=1)
+    for part in earlier:
+        model(part, cache=cache, use_cache=True, logits_to_keep=1)
+    return model(last, cache=cache, use_cache=True, logits_to_keep=1).logits[:, -1]
 
 
 def cache_nbytes(cache) -> int:
