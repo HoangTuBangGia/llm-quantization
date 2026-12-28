@@ -94,6 +94,9 @@ def main() -> None:
     dtype = torch.float16 if device == "cuda" else torch.float32
     tokenizer = AutoTokenizer.from_pretrained(args.model)
     model = AutoModelForCausalLM.from_pretrained(args.model, dtype=dtype).to(device).eval()
+    if args.remove_bias and model.model.layers[0].self_attn.k_proj.bias is None:
+        print(f"Skipped: {args.model} has no key bias to remove")
+        return
     # verbose=False: the text exceeds the model's limit, but we split it up later.
     ids = tokenizer(load_text(args.text_file), return_tensors="pt", verbose=False).input_ids
 
