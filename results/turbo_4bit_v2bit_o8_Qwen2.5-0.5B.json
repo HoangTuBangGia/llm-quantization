@@ -8,15 +8,15 @@
   "device": "NVIDIA GeForce RTX 3050 Laptop GPU",
   "torch": "2.16.0+cu132",
   "transformers": "5.27.1",
-  "commit": "3358dbc",
+  "commit": "f3fc27f",
   "results": [
     {
       "context": 2048,
-      "perplexity": 199.0331385753132,
-      "needle_accuracy": 0.1,
-      "cache_mib": 6.37646484375,
-      "read_tokens_per_s": 5447.783229206096,
-      "write_tokens_per_s": 19.7561496656496
+      "perplexity": 34.05331344690152,
+      "needle_accuracy": 0.4,
+      "cache_mib": 5.63818359375,
+      "read_tokens_per_s": 8053.765807989178,
+      "write_tokens_per_s": 33.21691263912172
     }
   ]
 }

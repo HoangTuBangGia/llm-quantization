@@ -4,7 +4,7 @@
     uv run python scripts/run_eval.py --method simple --bits 8 4 2 # naive
     uv run python scripts/run_eval.py --method kivi --bits 8 4 2   # KIVI, custom settings
     uv run python scripts/run_eval.py --method kivi-orig --bits 4 2 # KIVI, authors' settings
-    uv run python scripts/run_eval.py --method turbo --bits 4 3 2 --value-bits 2 # TurboQuant keys
+    uv run python scripts/run_eval.py --method turbo --bits 4 --value-bits 2 # TurboQuant
 """
 
 import argparse
@@ -63,12 +63,12 @@ def main() -> None:
         help="rotate before compressing (kivi only)",
     )
     parser.add_argument(
-        "--outliers", type=int, default=0, help="outlier channels to separate (turbo only)"
+        "--outliers", type=int, default=0, help="key channels kept at 8 bits (turbo only)"
     )
     parser.add_argument(
-        "--no-sign-fix",
+        "--sign-fix",
         action="store_true",
-        help="turn off the 1-bit error correction (turbo only)",
+        help="spend 1 key bit on the paper's error correction (turbo only)",
     )
     parser.add_argument(
         "--remove-bias", action="store_true", help="subtract the key bias before compressing"
@@ -83,8 +83,8 @@ def main() -> None:
         parser.error("--recent and --rotate require --method kivi")
     if args.method not in ("kivi", "simple") and args.group != 64:
         parser.error("--group requires --method kivi or simple")
-    if args.method != "turbo" and (args.outliers or args.no_sign_fix):
-        parser.error("--outliers and --no-sign-fix require --method turbo")
+    if args.method != "turbo" and (args.outliers or args.sign_fix):
+        parser.error("--outliers and --sign-fix require --method turbo")
     if args.method == "baseline" and args.remove_bias:
         parser.error("--remove-bias requires a compressed method")
     if args.method in ("baseline", "simple") and args.value_bits:
@@ -123,7 +123,7 @@ def main() -> None:
                 turbo_cache,
                 value_bits=args.value_bits,
                 outliers=args.outliers,
-                sign_fix=not args.no_sign_fix,
+                sign_fix=args.sign_fix,
             )
         else:
             make = partial(
@@ -139,7 +139,7 @@ def main() -> None:
         extra += f"_r{args.recent}" if args.recent else ""
         extra += f"_rot-{args.rotate}" if args.rotate != "none" else ""
         extra += f"_o{args.outliers}" if args.outliers else ""
-        extra += "_nosign" if args.no_sign_fix else ""
+        extra += "_signfix" if args.sign_fix else ""
         extra += "_nobias" if args.remove_bias else ""
         runs = {f"{args.method}_{b}bit{extra}": partial(make, b) for b in args.bits}
         if args.remove_bias:

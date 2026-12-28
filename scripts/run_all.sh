@@ -18,7 +18,8 @@ run --method kivi-orig --bits 4 2 "$@"
 run --method kivi-orig --bits 4 --value-bits 2 "$@"
 run --method kivi-orig --bits 2 --remove-bias "$@"
 run --method turbo --bits 4 --value-bits 2 "$@"
-run --method turbo --bits 4 --value-bits 2 --outliers 8 "$@"
-run --method turbo --bits 4 --value-bits 2 --no-sign-fix --remove-bias "$@"
+run --method turbo --bits 4 --value-bits 2 --remove-bias "$@"
+run --method turbo --bits 4 3 --value-bits 2 --outliers 8 "$@"
+run --method turbo --bits 4 3 --value-bits 2 --outliers 8 --remove-bias "$@"
 
 exit $failed

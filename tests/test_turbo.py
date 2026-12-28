@@ -2,7 +2,7 @@ import pytest
 import torch
 
 from kvcache_quant.cache import kivi_original_cache
-from kvcache_quant.turbo import SplitTurboKeys, TurboKeys, optimal_levels, turbo_cache
+from kvcache_quant.turbo import OutlierSplitStore, TurboStore, optimal_levels, turbo_cache
 
 CPU = torch.device("cpu")
 
@@ -21,10 +21,12 @@ def test_levels_are_symmetric_and_denser_near_zero(bits):
         assert gaps[len(gaps) // 2] < gaps[0]
 
 
-@pytest.mark.parametrize("bits", [2, 3, 4, 5])
-def test_appending_in_parts_equals_all_at_once(bits):
+@pytest.mark.parametrize(
+    "bits, sign_fix", [(1, False), (3, False), (4, False), (2, True), (5, True)]
+)
+def test_appending_in_parts_equals_all_at_once(bits, sign_fix):
     keys = random_keys(50)
-    once, parts = TurboKeys(bits), TurboKeys(bits)
+    once, parts = TurboStore(bits, sign_fix), TurboStore(bits, sign_fix)
     once.append(keys)
     for piece in keys.split([1, 7, 42], dim=2):
         parts.append(piece)
@@ -32,30 +34,31 @@ def test_appending_in_parts_equals_all_at_once(bits):
     assert torch.allclose(once.restore(), parts.restore(), atol=1e-5)
 
 
-@pytest.mark.parametrize("bits", [2, 3, 4, 5])
-def test_size_matches_bit_budget(bits):
+@pytest.mark.parametrize("bits", [2, 3, 4])
+@pytest.mark.parametrize("sign_fix", [False, True])
+def test_size_matches_bit_budget(bits, sign_fix):
     keys = random_keys(50).half()
-    store = TurboKeys(bits)
+    store = TurboStore(bits, sign_fix)
     store.append(keys)
-    # per vector: 64 numbers x bits, plus two FP16 norms
-    assert store.nbytes == 2 * 50 * (64 * bits // 8 + 4)
+    # per vector: 64 numbers x bits, plus one or two FP16 norms
+    assert store.nbytes == 2 * 50 * (64 * bits // 8 + (4 if sign_fix else 2))
 
 
 def test_more_bits_is_more_accurate():
     keys = random_keys(200)
 
     def error(bits):
-        store = TurboKeys(bits)
+        store = TurboStore(bits)
         store.append(keys)
         return (store.restore() - keys).pow(2).mean().item()
 
-    assert error(5) < error(4) < error(3) < error(2)
+    assert error(4) < error(3) < error(2) < error(1)
 
 
 def test_sign_fix_makes_inner_products_unbiased():
     """Without step 4, inner products shrink systematically."""
     keys = random_keys(4000)
-    store = TurboKeys(2)
+    store = TurboStore(2, sign_fix=True)
     store.append(keys)
 
     def slope():
@@ -69,7 +72,7 @@ def test_sign_fix_makes_inner_products_unbiased():
 
 
 def test_zero_vector():
-    store = TurboKeys(3)
+    store = TurboStore(3)
     store.append(torch.zeros(1, 2, 4, 64))
     assert torch.equal(store.restore(), torch.zeros(1, 2, 4, 64))
 
@@ -86,36 +89,32 @@ def test_layer_keeps_tokens_and_fp16_part(make):
     assert layer.old_keys.tokens == layer.old_values.tokens == 64
     assert torch.equal(out_keys[:, :, 64:], keys[:, :, 64:])
     assert torch.equal(out_values[:, :, 64:], values[:, :, 64:])
-    assert (out_values - values).abs().max() < 0.3
-    assert layer.old_values.stored.scale.numel() == 2 * 64 * 2  # heads x tokens x 2 chunks
+    assert (out_keys - keys).pow(2).mean() < 0.02
+    assert (out_values - values).pow(2).mean() < 0.02
 
 
 def test_unsupported_bits_raises():
     with pytest.raises(ValueError):
-        TurboKeys(8)
-
-
-def test_without_sign_fix_all_bits_go_to_levels():
-    keys = random_keys(50).half()
-    store = TurboKeys(4, sign_fix=False)
-    store.append(keys)
-    assert store.nbytes == 2 * 50 * (64 * 4 // 8 + 2)  # only one FP16 norm left
-    assert (store.restore() - keys).float().pow(2).mean() < 0.02
+        TurboStore(8)
 
 
 def test_outlier_split_keeps_channel_order_and_reduces_error():
-    keys = random_keys(100)
+    keys = random_keys(96)
     keys[:, 0, :, 5] += 100  # each head has its outlier in a different channel
     keys[:, 1, :, 40] += 100
-    split, whole = SplitTurboKeys(4, outliers=8), TurboKeys(4)
-    for piece in keys.split([60, 40], dim=2):
+    split, whole = OutlierSplitStore(4, outliers=8, group=32), TurboStore(4)
+    for piece in keys.split([64, 32], dim=2):
         split.append(piece)
         whole.append(piece)
     assert split.order[0, 0] == 5 and split.order[1, 0] == 40
+    assert (split.restore() - keys).pow(2).mean() < 0.02
+    assert (whole.restore() - keys).pow(2).mean() > 1
 
-    clean = [c for c in range(64) if c not in (5, 40)]
 
-    def error(store):
-        return (store.restore() - keys)[..., clean].pow(2).mean()
-
-    assert error(split) < error(whole) / 3
+def test_outlier_split_does_not_depend_on_how_text_is_read():
+    keys = random_keys(96)
+    once, parts = (OutlierSplitStore(4, outliers=8, group=32) for _ in range(2))
+    once.append(keys)
+    for piece in keys.split(32, dim=2):
+        parts.append(piece)
+    assert torch.allclose(once.restore(), parts.restore(), atol=1e-5)

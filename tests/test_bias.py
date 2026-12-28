@@ -44,7 +44,8 @@ def test_bias_removal_reduces_error_at_no_memory_cost(biased, ids, make):
 
         def new_layer():
             layer = layer_class()
-            layer.old_values.channel_group = None
+            if hasattr(layer.old_values, "channel_group"):
+                layer.old_values.channel_group = None
             return layer
 
         cache.layer_class_to_replicate = new_layer

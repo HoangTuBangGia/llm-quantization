@@ -72,8 +72,11 @@ uv run python scripts/run_eval.py
 # KIVI: Key 4-bit, Value 2-bit
 uv run python scripts/run_eval.py --method kivi-orig --bits 4 --value-bits 2
 
-# TurboQuant có trừ bias
-uv run python scripts/run_eval.py --method turbo --bits 4 --value-bits 2 --no-sign-fix --remove-bias
+# TurboQuant cho Qwen2.5: trừ bias của Key
+uv run python scripts/run_eval.py --method turbo --bits 4 --value-bits 2 --remove-bias
+
+# TurboQuant cho Qwen3: giữ 8 cột Key lớn nhất ở 8-bit
+uv run python scripts/run_eval.py --model Qwen/Qwen3-0.6B --method turbo --bits 4 --value-bits 2 --outliers 8
 
 # Xem tất cả lựa chọn
 uv run python scripts/run_eval.py --help
@@ -100,8 +103,9 @@ Qwen2.5-0.5B, context 2048, WikiText-2:
 | KIVI | 4 / 2 bit | 11.58 | 100% | 6.3 MiB |
 | KIVI | 2 / 2 bit | 15.93 | 20% | 4.8 MiB |
 | KIVI + trừ bias | 2 / 2 bit | 14.37 | 60% | 4.8 MiB |
-| TurboQuant | 4 / 2 bit | 768.15 | 0% | 5.9 MiB |
-| TurboQuant + trừ bias, tắt bước sửa sai | 4 / 2 bit | 11.86 | 100% | 5.7 MiB |
+| TurboQuant + 8 cột ở 8-bit | 4 / 2 bit | 34.05 | 40% | 5.6 MiB |
+| **TurboQuant + trừ bias** | 4 / 2 bit | **11.71** | 100% | **5.2 MiB** |
+| TurboQuant + trừ bias + 8 cột ở 8-bit | 3 / 2 bit | 12.29 | 100% | 5.0 MiB |
 
 Qwen3-0.6B, context 2048, WikiText-2:
 
@@ -110,13 +114,14 @@ Qwen3-0.6B, context 2048, WikiText-2:
 | Bản gốc | 16 / 16 bit | 16.36 | 100% | 224.0 MiB |
 | KIVI | 4 / 2 bit | 16.63 | 100% | 58.6 MiB |
 | KIVI | 2 / 2 bit | 18.95 | 90% | 44.8 MiB |
-| TurboQuant | 4 / 2 bit | 4222.55 | 0% | 53.5 MiB |
+| **TurboQuant + 8 cột ở 8-bit** | 4 / 2 bit | **16.20** | 100% | **48.8 MiB** |
+| TurboQuant + 8 cột ở 8-bit | 3 / 2 bit | 17.02 | 100% | 42.3 MiB |
 
-TurboQuant hỏng khi gần như toàn bộ độ lớn của Key dồn vào một vài cột. Ở Qwen2.5, phần này
-đến từ bias nên trừ đi được. Qwen3 không có bias nhưng vẫn bị, và nhóm chưa có cách sửa tốt.
+TurboQuant hỏng nếu dùng trực tiếp, vì gần như toàn bộ độ lớn của Key dồn vào một vài cột.
+Ở Qwen2.5, phần này đến từ bias nên trừ đi được. Với Qwen3 thì cần giữ riêng 8 cột lớn nhất
+ở 8-bit, theo ý tưởng của [scos-lab](https://github.com/scos-lab/turboquant).
 
 Đây mới là model nhỏ và mỗi ô needle chỉ có 10 lần thử, nên chưa phải kết luận cuối.
-TurboQuant ở đây chỉ dùng cho Key và chưa tách cột outlier như trong paper.
 
 ## Cấu trúc code
 
@@ -124,7 +129,7 @@ TurboQuant ở đây chỉ dùng cho Key và chưa tách cột outlier như tron
 |---|---|
 | `src/kvcache_quant/quant.py` | Nén, giải nén và đóng gói bit |
 | `src/kvcache_quant/cache.py` | KV cache nén, KIVI |
-| `src/kvcache_quant/turbo.py` | TurboQuant cho Key |
+| `src/kvcache_quant/turbo.py` | TurboQuant, tách cột outlier |
 | `src/kvcache_quant/bias.py` | Trừ bias của Key |
 | `src/kvcache_quant/evaluate.py` | Các phép đo |
 | `scripts/run_eval.py` | Đo một phương pháp |

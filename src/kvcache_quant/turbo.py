@@ -1,14 +1,19 @@
-"""TurboQuant key compression, written from the paper https://arxiv.org/abs/2504.19874
+"""TurboQuant compression, written from the paper https://arxiv.org/abs/2504.19874
 
-Four steps for each key vector x with d numbers:
+Four steps for each key or value vector x with d numbers:
 
     1. Divide by the norm so that every vector has length 1.
     2. Apply a random rotation so the coordinates follow a known distribution.
     3. Round to the optimal levels for it (denser near 0), using bits - 1 bits.
     4. Use the last bit to store the sign of the error, which keeps inner products
-       unbiased. This step can be turned off to spend all `bits` on step 3.
+       unbiased.
 
-In its LLM experiments, the paper also separates outlier channels (SplitTurboKeys).
+Step 4 is off by default, so that all `bits` go to step 3: it also makes the inner
+products noisier, and the softmax in attention amplifies noise.
+
+A few very large channels ruin steps 1 and 2 for all the others, so OutlierSplitStore
+keeps them apart at 8 bits. The idea of 8-bit outlier channels comes from
+https://github.com/scos-lab/turboquant
 
 Unlike KIVI, the levels do not depend on the data, so no per-group scale is stored: only
 the norm of each vector, and the norm of its error when step 4 is used.
@@ -21,7 +26,7 @@ import torch
 from torch import Tensor
 from transformers.cache_utils import Cache
 
-from kvcache_quant.cache import PER_CHANNEL, PER_TOKEN, QuantizedLayer, random_rotation
+from kvcache_quant.cache import PER_CHANNEL, CompressedGroups, QuantizedLayer, random_rotation
 from kvcache_quant.quant import pack, unpack
 
 # How to split an integer into parts that pack evenly. 3-bit = 2-bit + 1-bit.
@@ -60,10 +65,10 @@ def random_sketch(channels: int, device: torch.device) -> Tensor:
     return torch.randn(channels, channels, generator=rng).to(device)
 
 
-class TurboKeys:
-    """Compressed keys of one layer. Same interface as CompressedGroups."""
+class TurboStore:
+    """Compressed keys or values of one layer. Same interface as CompressedGroups."""
 
-    def __init__(self, bits: int, sign_fix: bool = True):
+    def __init__(self, bits: int, sign_fix: bool = False):
         self.sign_fix = sign_fix
         self.level_bits = bits - 1 if sign_fix else bits  # step 4 takes one bit
         if self.level_bits not in PLANES:
@@ -140,25 +145,25 @@ class TurboKeys:
         return sum(part.nbytes for part in parts)
 
 
-class SplitTurboKeys:
-    """Compress the `outliers` largest channels of each head separately, with 1 extra bit.
+class OutlierSplitStore:
+    """Store the `outliers` largest channels of each head at 8 bits, the rest with TurboQuant.
 
-    The two parts are rotated independently, so outliers do not leak into the other
-    channels. We found no channel selection rule in the paper; here we pick the channels
-    with the largest values in the first tokens and keep that choice.
+    Outlier channels are compressed like KIVI keys, with one scale per channel. They are
+    chosen from the first `group` tokens and stay the same afterwards.
     """
 
-    def __init__(self, bits: int, outliers: int, sign_fix: bool = True):
+    def __init__(self, bits: int, outliers: int, group: int, sign_fix: bool = False):
         if outliers <= 0 or outliers % 8:
             raise ValueError("outliers must be a positive multiple of 8 to fill whole bytes")
         self.outliers = outliers
-        self.big = TurboKeys(bits + 1, sign_fix)
-        self.rest = TurboKeys(bits, sign_fix)
+        self.group = group
+        self.big = CompressedGroups(8, group, PER_CHANNEL)
+        self.rest = TurboStore(bits, sign_fix)
         self.order: Tensor | None = None  # channels from largest to smallest [head, channel]
 
     def append(self, x: Tensor) -> None:
         if self.order is None:
-            energy = x.float().pow(2).mean(dim=(0, 2))
+            energy = x[:, :, : self.group].float().pow(2).mean(dim=(0, 2))
             self.order = energy.argsort(dim=-1, descending=True).to(torch.uint8)
         x = x.gather(-1, self._expand(self.order.long(), x))
         self.big.append(x[..., : self.outliers])
@@ -188,35 +193,28 @@ class SplitTurboKeys:
 
 
 class TurboLayer(QuantizedLayer):
-    """TurboQuant keys; values are compressed exactly like original KIVI for fairness."""
+    """Cache layer that compresses both keys and values with TurboQuant."""
 
     def __init__(
         self,
         bits: int,
         value_bits: int | None = None,
         outliers: int = 0,
-        sign_fix: bool = True,
+        sign_fix: bool = False,
         group: int = 32,
         recent: int = 32,
     ):
-        super().__init__(
-            2,  # placeholder: the key store is replaced right below
-            group,
-            key_shared=PER_CHANNEL,
-            value_shared=PER_TOKEN,
-            recent=recent,
-            value_bits=value_bits or bits,
-            value_group=32,
-        )
+        super().__init__(2, group, recent=recent)  # placeholder bits: both stores are replaced
         if outliers:
-            self.old_keys = SplitTurboKeys(bits, outliers, sign_fix)
+            self.old_keys = OutlierSplitStore(bits, outliers, group, sign_fix)
         else:
-            self.old_keys = TurboKeys(bits, sign_fix)
+            self.old_keys = TurboStore(bits, sign_fix)
+        self.old_values = TurboStore(value_bits or bits)
 
 
 def turbo_cache(
-    bits: int, value_bits: int | None = None, outliers: int = 0, sign_fix: bool = True
+    bits: int, value_bits: int | None = None, outliers: int = 0, sign_fix: bool = False
 ) -> Cache:
-    """Cache with TurboQuant keys and original KIVI values."""
+    """TurboQuant cache. `outliers` and `sign_fix` only affect the keys."""
     layer = partial(TurboLayer, bits, value_bits, outliers, sign_fix)
     return Cache(layer_class_to_replicate=layer)
