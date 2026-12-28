@@ -1,8 +1,8 @@
 import pytest
 import torch
 
-from kvcache_quant_vi.cache import kivi_original_cache
-from kvcache_quant_vi.turbo import SplitTurboKeys, TurboKeys, optimal_levels, turbo_cache
+from kvcache_quant.cache import kivi_original_cache
+from kvcache_quant.turbo import SplitTurboKeys, TurboKeys, optimal_levels, turbo_cache
 
 CPU = torch.device("cpu")
 

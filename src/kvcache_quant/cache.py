@@ -13,7 +13,7 @@ import torch
 from torch import Tensor
 from transformers.cache_utils import Cache, DynamicLayer
 
-from kvcache_quant_vi.quant import QuantizedTensor, quantize
+from kvcache_quant.quant import QuantizedTensor, quantize
 
 # Data is compressed in shape [group, batch, head, token, channel] (dims 0 to 4).
 # Each constant lists the dimensions that SHARE one scale and offset.

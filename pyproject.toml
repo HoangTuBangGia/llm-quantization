@@ -1,5 +1,5 @@
 [project]
-name = "kvcache-quant-vi"
+name = "kvcache-quant"
 version = "0.1.0"
 description = "KV cache quantization for LLMs: comparing KIVI and TurboQuant"
 readme = "README.md"

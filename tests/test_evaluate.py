@@ -4,7 +4,7 @@ import pytest
 import torch
 from transformers import DynamicCache
 
-from kvcache_quant_vi.evaluate import (
+from kvcache_quant.evaluate import (
     cache_nbytes,
     memory_and_speed,
     needle_accuracy,

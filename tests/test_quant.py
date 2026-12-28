@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from kvcache_quant_vi import pack, quantize, unpack
+from kvcache_quant import pack, quantize, unpack
 
 
 @pytest.mark.parametrize("bits", [2, 4, 8])

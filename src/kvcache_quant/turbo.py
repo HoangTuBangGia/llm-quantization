@@ -21,8 +21,8 @@ import torch
 from torch import Tensor
 from transformers.cache_utils import Cache
 
-from kvcache_quant_vi.cache import PER_CHANNEL, PER_TOKEN, QuantizedLayer, random_rotation
-from kvcache_quant_vi.quant import pack, unpack
+from kvcache_quant.cache import PER_CHANNEL, PER_TOKEN, QuantizedLayer, random_rotation
+from kvcache_quant.quant import pack, unpack
 
 # How to split an integer into parts that pack evenly. 3-bit = 2-bit + 1-bit.
 PLANES = {1: (1,), 2: (2,), 3: (2, 1), 4: (4,)}

@@ -378,7 +378,7 @@ wheels = [
 ]
 
 [[package]]
-name = "kvcache-quant-vi"
+name = "kvcache-quant"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

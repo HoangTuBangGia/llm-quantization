@@ -122,11 +122,11 @@ TurboQuant ở đây chỉ dùng cho Key và chưa tách cột outlier như tron
 
 | File | Nội dung |
 |---|---|
-| `src/kvcache_quant_vi/quant.py` | Nén, giải nén và đóng gói bit |
-| `src/kvcache_quant_vi/cache.py` | KV cache nén, KIVI |
-| `src/kvcache_quant_vi/turbo.py` | TurboQuant cho Key |
-| `src/kvcache_quant_vi/bias.py` | Trừ bias của Key |
-| `src/kvcache_quant_vi/evaluate.py` | Các phép đo |
+| `src/kvcache_quant/quant.py` | Nén, giải nén và đóng gói bit |
+| `src/kvcache_quant/cache.py` | KV cache nén, KIVI |
+| `src/kvcache_quant/turbo.py` | TurboQuant cho Key |
+| `src/kvcache_quant/bias.py` | Trừ bias của Key |
+| `src/kvcache_quant/evaluate.py` | Các phép đo |
 | `scripts/run_eval.py` | Đo một phương pháp |
 | `scripts/run_all.sh` | Đo các phương pháp chính cho một model |
 | `notebooks/kaggle_eval.ipynb` | Chạy thí nghiệm trên Kaggle |

@@ -2,7 +2,7 @@
 
 import torch
 
-from kvcache_quant_vi import quantize, unpack
+from kvcache_quant import quantize, unpack
 
 
 def show(values: list[float]) -> None:

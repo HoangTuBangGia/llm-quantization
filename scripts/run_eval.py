@@ -18,10 +18,10 @@ import torch
 import transformers
 from transformers import AutoModelForCausalLM, AutoTokenizer, DynamicCache
 
-from kvcache_quant_vi.bias import remove_key_bias
-from kvcache_quant_vi.cache import kivi_cache, kivi_original_cache, simple_cache
-from kvcache_quant_vi.evaluate import memory_and_speed, needle_accuracy, perplexity
-from kvcache_quant_vi.turbo import turbo_cache
+from kvcache_quant.bias import remove_key_bias
+from kvcache_quant.cache import kivi_cache, kivi_original_cache, simple_cache
+from kvcache_quant.evaluate import memory_and_speed, needle_accuracy, perplexity
+from kvcache_quant.turbo import turbo_cache
 
 
 def load_text(path: Path | None) -> str:

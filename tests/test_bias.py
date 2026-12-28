@@ -4,10 +4,10 @@ import pytest
 import torch
 from transformers import DynamicCache
 
-from kvcache_quant_vi.bias import KeyBias, remove_key_bias
-from kvcache_quant_vi.cache import kivi_original_cache
-from kvcache_quant_vi.evaluate import cache_nbytes, read_context
-from kvcache_quant_vi.turbo import turbo_cache
+from kvcache_quant.bias import KeyBias, remove_key_bias
+from kvcache_quant.cache import kivi_original_cache
+from kvcache_quant.evaluate import cache_nbytes, read_context
+from kvcache_quant.turbo import turbo_cache
 
 
 @pytest.fixture(scope="module")

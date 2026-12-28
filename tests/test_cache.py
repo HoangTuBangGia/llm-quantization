@@ -2,7 +2,7 @@ import pytest
 import torch
 from transformers import DynamicCache
 
-from kvcache_quant_vi.cache import (
+from kvcache_quant.cache import (
     PER_CHANNEL,
     PER_TOKEN,
     QuantizedLayer,
@@ -10,7 +10,7 @@ from kvcache_quant_vi.cache import (
     random_rotation,
     simple_cache,
 )
-from kvcache_quant_vi.evaluate import cache_nbytes, perplexity, read_context
+from kvcache_quant.evaluate import cache_nbytes, perplexity, read_context
 
 
 def random_kv(tokens):
