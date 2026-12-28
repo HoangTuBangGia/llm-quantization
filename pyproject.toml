@@ -1,7 +1,7 @@
 [project]
 name = "kvcache-quant-vi"
 version = "0.1.0"
-description = "KV cache quantization for LLMs, evaluated on English and Vietnamese"
+description = "KV cache quantization for LLMs: comparing KIVI and TurboQuant"
 readme = "README.md"
 authors = [
     { name = "HoangTuBangGia", email = "hungnguyenhuy0912@gmail.com" }
