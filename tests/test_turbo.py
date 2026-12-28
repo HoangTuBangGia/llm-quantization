@@ -2,7 +2,7 @@ import pytest
 import torch
 
 from kvcache_quant_vi.cache import kivi_original_cache
-from kvcache_quant_vi.turbo import TurboKeys, optimal_levels, turbo_cache
+from kvcache_quant_vi.turbo import SplitTurboKeys, TurboKeys, optimal_levels, turbo_cache
 
 CPU = torch.device("cpu")
 
@@ -93,3 +93,29 @@ def test_layer_giu_dung_token_va_phan_fp16(make):
 def test_bao_loi_khi_so_bit_khong_ho_tro():
     with pytest.raises(ValueError):
         TurboKeys(8)
+
+
+def test_tat_buoc_4_thi_dung_het_bit_cho_vach():
+    keys = random_keys(50).half()
+    store = TurboKeys(4, sign_fix=False)
+    store.append(keys)
+    assert store.nbytes == 2 * 50 * (64 * 4 // 8 + 2)  # chỉ còn một độ dài FP16
+    assert (store.restore() - keys).float().pow(2).mean() < 0.02
+
+
+def test_tach_outlier_giu_dung_thu_tu_cot_va_chinh_xac_hon():
+    keys = random_keys(100)
+    keys[:, 0, :, 5] += 100  # mỗi head có outlier ở một cột khác nhau
+    keys[:, 1, :, 40] += 100
+    split, whole = SplitTurboKeys(4, outliers=8), TurboKeys(4)
+    for piece in keys.split([60, 40], dim=2):
+        split.append(piece)
+        whole.append(piece)
+    assert split.order[0, 0] == 5 and split.order[1, 0] == 40
+
+    clean = [c for c in range(64) if c not in (5, 40)]
+
+    def error(store):
+        return (store.restore() - keys)[..., clean].pow(2).mean()
+
+    assert error(split) < error(whole) / 3

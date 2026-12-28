@@ -6,9 +6,12 @@ Bốn bước, với mỗi vector Key x có d số:
     2. Xoay ngẫu nhiên để các số trong vector có phân bố biết trước.
     3. Làm tròn về các vạch tối ưu cho phân bố đó (dày ở gần 0), tốn bits - 1 bit.
     4. Dùng 1 bit còn lại ghi dấu của phần sai số, để tích vô hướng không bị lệch.
+       Có thể tắt bước này và dành cả `bits` cho bước 3.
+
+Khi thí nghiệm trên LLM, paper còn tách riêng các cột outlier (SplitTurboKeys).
 
 Khác với KIVI, các vạch không phụ thuộc dữ liệu nên không cần lưu thước theo nhóm,
-chỉ lưu hai số cho mỗi vector: độ dài của nó và độ dài phần sai số.
+chỉ lưu độ dài của mỗi vector, và độ dài phần sai số nếu có bước 4.
 """
 
 import math
@@ -60,10 +63,11 @@ def random_sketch(channels: int, device: torch.device) -> Tensor:
 class TurboKeys:
     """Các Key đã nén của một layer. Có cùng cách dùng với CompressedGroups."""
 
-    def __init__(self, bits: int):
-        if bits - 1 not in PLANES:
-            raise ValueError(f"TurboQuant hỗ trợ 2 đến 5 bit, nhận được {bits}")
-        self.level_bits = bits - 1  # 1 bit còn lại dành cho dấu
+    def __init__(self, bits: int, sign_fix: bool = True):
+        self.sign_fix = sign_fix
+        self.level_bits = bits - 1 if sign_fix else bits  # bước 4 dùng mất 1 bit
+        if self.level_bits not in PLANES:
+            raise ValueError(f"Không hỗ trợ {bits} bit với sign_fix={sign_fix}")
         self.planes: list[Tensor] = []  # số thứ tự vạch, đã đóng gói
         self.signs: Tensor | None = None  # dấu của phần sai số, đã đóng gói
         self.norms: Tensor | None = None  # độ dài mỗi vector [token, batch, head, 1]
@@ -82,24 +86,20 @@ class TurboKeys:
         _, borders = optimal_levels(d, self.level_bits, x.device)
         index = torch.bucketize(rotated, borders)
 
-        error = vectors - self._from_levels(index, norms)
-        signs = error @ random_sketch(d, x.device).T > 0
-        error_norms = error.norm(dim=-1, keepdim=True).to(x.dtype)
-
         planes, shift = [], 0
         for width in PLANES[self.level_bits]:
             planes.append(pack((index >> shift) & (2**width - 1), width))
             shift += width
-        signs = pack(signs, 1)
+        first = self.norms is None
+        self.planes = planes if first else [torch.cat(p) for p in zip(self.planes, planes)]
+        self.norms = norms if first else torch.cat([self.norms, norms])
 
-        if self.norms is None:
-            self.planes, self.signs = planes, signs
-            self.norms, self.error_norms = norms, error_norms
-        else:
-            self.planes = [torch.cat(pair) for pair in zip(self.planes, planes)]
-            self.signs = torch.cat([self.signs, signs])
-            self.norms = torch.cat([self.norms, norms])
-            self.error_norms = torch.cat([self.error_norms, error_norms])
+        if self.sign_fix:
+            error = vectors - self._from_levels(index, norms)
+            signs = pack(error @ random_sketch(d, x.device).T > 0, 1)
+            error_norms = error.norm(dim=-1, keepdim=True).to(x.dtype)
+            self.signs = signs if first else torch.cat([self.signs, signs])
+            self.error_norms = error_norms if first else torch.cat([self.error_norms, error_norms])
 
     def _from_levels(self, index: Tensor, norms: Tensor) -> Tensor:
         """Đổi số thứ tự vạch thành giá trị, xoay ngược và trả lại độ dài cũ."""
@@ -114,11 +114,12 @@ class TurboKeys:
         for width, plane in zip(PLANES[self.level_bits], self.planes):
             index = index + (unpack(plane, width, shape).long() << shift)
             shift += width
-        signs = unpack(self.signs, 1, shape).float() * 2 - 1  # 0/1 thành -1/+1
+        x = self._from_levels(index, self.norms)
 
-        correction = signs @ random_sketch(d, signs.device)
-        correction *= math.sqrt(math.pi / 2) / d * self.error_norms.float()
-        x = self._from_levels(index, self.norms) + correction
+        if self.sign_fix:
+            signs = unpack(self.signs, 1, shape).float() * 2 - 1  # 0/1 thành -1/+1
+            correction = signs @ random_sketch(d, signs.device)
+            x = x + correction * math.sqrt(math.pi / 2) / d * self.error_norms.float()
         return x.movedim(0, 2).to(self.norms.dtype)
 
     @property
@@ -133,14 +134,71 @@ class TurboKeys:
     def nbytes(self) -> int:
         if self.norms is None:
             return 0
-        parts = [*self.planes, self.signs, self.norms, self.error_norms]
+        parts = [*self.planes, self.norms]
+        if self.sign_fix:
+            parts += [self.signs, self.error_norms]
         return sum(part.nbytes for part in parts)
+
+
+class SplitTurboKeys:
+    """Tách `outliers` cột lớn nhất của mỗi head ra nén riêng, với thêm 1 bit.
+
+    Hai phần được xoay riêng nên outlier không lây sang các cột còn lại. Paper không
+    nói rõ cách chọn cột (theo những gì ta đọc được); ở đây ta chọn các cột có giá trị
+    lớn nhất trong nhóm token đầu tiên, rồi giữ nguyên lựa chọn đó.
+    """
+
+    def __init__(self, bits: int, outliers: int, sign_fix: bool = True):
+        if outliers <= 0 or outliers % 8:
+            raise ValueError("số cột outlier phải là bội số dương của 8 để vừa khít trong byte")
+        self.outliers = outliers
+        self.big = TurboKeys(bits + 1, sign_fix)
+        self.rest = TurboKeys(bits, sign_fix)
+        self.order: Tensor | None = None  # thứ tự cột từ lớn đến nhỏ [head, channel]
+
+    def append(self, x: Tensor) -> None:
+        if self.order is None:
+            energy = x.float().pow(2).mean(dim=(0, 2))
+            self.order = energy.argsort(dim=-1, descending=True).to(torch.uint8)
+        x = x.gather(-1, self._expand(self.order.long(), x))
+        self.big.append(x[..., : self.outliers])
+        self.rest.append(x[..., self.outliers :])
+
+    def restore(self) -> Tensor:
+        x = torch.cat([self.big.restore(), self.rest.restore()], dim=-1)
+        original_order = self.order.long().argsort(dim=-1)
+        return x.gather(-1, self._expand(original_order, x))
+
+    @staticmethod
+    def _expand(order: Tensor, x: Tensor) -> Tensor:
+        return order[None, :, None].expand_as(x)
+
+    @property
+    def stored(self) -> Tensor | None:
+        return self.order
+
+    @property
+    def tokens(self) -> int:
+        return self.rest.tokens
+
+    @property
+    def nbytes(self) -> int:
+        order = 0 if self.order is None else self.order.nbytes
+        return self.big.nbytes + self.rest.nbytes + order
 
 
 class TurboLayer(QuantizedLayer):
     """Key nén kiểu TurboQuant; Value nén y hệt KIVI gốc để so sánh công bằng."""
 
-    def __init__(self, bits: int, value_bits: int | None = None, group: int = 32, recent: int = 32):
+    def __init__(
+        self,
+        bits: int,
+        value_bits: int | None = None,
+        outliers: int = 0,
+        sign_fix: bool = True,
+        group: int = 32,
+        recent: int = 32,
+    ):
         super().__init__(
             2,  # chỉ là giá trị tạm: phần Key được thay ngay bên dưới
             group,
@@ -150,11 +208,15 @@ class TurboLayer(QuantizedLayer):
             value_bits=value_bits or bits,
             value_group=32,
         )
-        self.old_keys = TurboKeys(bits)
+        if outliers:
+            self.old_keys = SplitTurboKeys(bits, outliers, sign_fix)
+        else:
+            self.old_keys = TurboKeys(bits, sign_fix)
 
 
 def turbo_cache(
-    bits: int, value_bits: int | None = None, group: int = 32, recent: int = 32
+    bits: int, value_bits: int | None = None, outliers: int = 0, sign_fix: bool = True
 ) -> Cache:
     """Cache với Key nén kiểu TurboQuant và Value nén kiểu KIVI gốc."""
-    return Cache(layer_class_to_replicate=partial(TurboLayer, bits, value_bits, group, recent))
+    layer = partial(TurboLayer, bits, value_bits, outliers, sign_fix)
+    return Cache(layer_class_to_replicate=layer)

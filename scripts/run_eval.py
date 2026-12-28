@@ -18,6 +18,7 @@ import torch
 import transformers
 from transformers import AutoModelForCausalLM, AutoTokenizer, DynamicCache
 
+from kvcache_quant_vi.bias import remove_key_bias
 from kvcache_quant_vi.cache import kivi_cache, kivi_original_cache, simple_cache
 from kvcache_quant_vi.evaluate import memory_and_speed, needle_accuracy, perplexity
 from kvcache_quant_vi.turbo import turbo_cache
@@ -54,6 +55,11 @@ def main() -> None:
     parser.add_argument(
         "--rotate", choices=["none", "value", "both"], default="none", help="xoay trước khi nén (chỉ kivi)"
     )
+    parser.add_argument("--outliers", type=int, default=0, help="số cột outlier tách riêng (chỉ turbo)")
+    parser.add_argument(
+        "--no-sign-fix", action="store_true", help="tắt bước 1 bit sửa sai (chỉ turbo)"
+    )
+    parser.add_argument("--remove-bias", action="store_true", help="trừ bias của Key trước khi nén")
     parser.add_argument("--contexts", type=int, nargs="+", default=[512, 2048, 4096])
     parser.add_argument("--windows", type=int, default=8, help="số đoạn văn để tính perplexity")
     parser.add_argument("--trials", type=int, default=10, help="số lần thử tìm kim")
@@ -64,6 +70,10 @@ def main() -> None:
         parser.error("--recent và --rotate chỉ dùng với --method kivi")
     if args.method not in ("kivi", "simple") and args.group != 64:
         parser.error("--group chỉ dùng với --method kivi hoặc simple")
+    if args.method != "turbo" and (args.outliers or args.no_sign_fix):
+        parser.error("--outliers và --no-sign-fix chỉ dùng với --method turbo")
+    if args.method == "baseline" and args.remove_bias:
+        parser.error("--remove-bias chỉ dùng khi nén")
     if args.method in ("baseline", "simple") and args.value_bits:
         parser.error("--value-bits không dùng với --method baseline hoặc simple")
 
@@ -93,7 +103,12 @@ def main() -> None:
         elif args.method == "kivi-orig":
             make = partial(kivi_original_cache, value_bits=args.value_bits)
         elif args.method == "turbo":
-            make = partial(turbo_cache, value_bits=args.value_bits)
+            make = partial(
+                turbo_cache,
+                value_bits=args.value_bits,
+                outliers=args.outliers,
+                sign_fix=not args.no_sign_fix,
+            )
         else:
             make = partial(
                 kivi_cache,
@@ -107,7 +122,12 @@ def main() -> None:
         extra += f"_g{args.group}" if args.group != 64 else ""
         extra += f"_r{args.recent}" if args.recent else ""
         extra += f"_rot-{args.rotate}" if args.rotate != "none" else ""
+        extra += f"_o{args.outliers}" if args.outliers else ""
+        extra += "_nosign" if args.no_sign_fix else ""
+        extra += "_nobias" if args.remove_bias else ""
         runs = {f"{args.method}_{b}bit{extra}": partial(make, b) for b in args.bits}
+        if args.remove_bias:
+            runs = {name: remove_key_bias(run, model) for name, run in runs.items()}
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     print(f"{args.model} | {info['device']} | {dtype}")
