@@ -14,20 +14,27 @@ from transformers.cache_utils import Cache, DynamicLayer
 
 from kvcache_quant_vi.quant import QuantizedTensor, quantize
 
+# Khi nén, dữ liệu có dạng [nhóm, batch, head, token, channel] (chiều 0 đến 4).
+# Mỗi hằng số dưới đây liệt kê các chiều DÙNG CHUNG một thước.
+ONE_RULER = (1, 2, 3, 4)  # cả nhóm chung một thước
+PER_CHANNEL = (3,)  # các token chung thước, mỗi cột (channel) một thước riêng
+PER_TOKEN = (4,)  # các cột chung thước, mỗi hàng (token) một thước riêng
+
 
 class CompressedGroups:
     """Các nhóm token đã nén của Key, hoặc của Value, trong một layer."""
 
-    def __init__(self, bits: int, group: int):
+    def __init__(self, bits: int, group: int, shared: tuple[int, ...]):
         self.bits = bits
         self.group = group
+        self.shared = shared
         self.stored: QuantizedTensor | None = None
 
     def append(self, x: Tensor) -> None:
         """Nén x [batch, head, token, channel]; số token phải chia hết cho `group`."""
         # [batch, head, token, channel] -> [nhóm, batch, head, token trong nhóm, channel]
         groups = torch.stack(x.split(self.group, dim=2))
-        new = quantize(groups, self.bits, dim=(1, 2, 3, 4))  # mỗi nhóm một thước
+        new = quantize(groups, self.bits, dim=self.shared)
         if self.stored is None:
             self.stored = new
             return
@@ -53,18 +60,24 @@ class CompressedGroups:
         return 0 if self.stored is None else self.stored.nbytes
 
 
-class SimpleQuantizedLayer(DynamicLayer):
+class QuantizedLayer(DynamicLayer):
     """Cache nén của một layer. self.keys và self.values chỉ giữ phần còn FP16."""
 
     is_croppable = False
 
-    def __init__(self, bits: int, group: int = 64):
+    def __init__(
+        self,
+        bits: int,
+        group: int = 64,
+        key_shared: tuple[int, ...] = ONE_RULER,
+        value_shared: tuple[int, ...] = ONE_RULER,
+    ):
         super().__init__()
         if group % 4:
             raise ValueError("group phải chia hết cho 4 để các nhóm nằm trọn trong byte")
         self.group = group
-        self.old_keys = CompressedGroups(bits, group)
-        self.old_values = CompressedGroups(bits, group)
+        self.old_keys = CompressedGroups(bits, group, key_shared)
+        self.old_values = CompressedGroups(bits, group, value_shared)
 
     def update(self, key_states: Tensor, value_states: Tensor, *args, **kwargs):
         # 1. Ghi token mới vào phần FP16, giống cache gốc.
@@ -99,4 +112,14 @@ class SimpleQuantizedLayer(DynamicLayer):
 
 def simple_cache(bits: int, group: int = 64) -> Cache:
     """Cache nén đơn giản: mỗi nhóm token dùng chung một thước cho mọi channel."""
-    return Cache(layer_class_to_replicate=partial(SimpleQuantizedLayer, bits, group))
+    return Cache(layer_class_to_replicate=partial(QuantizedLayer, bits, group))
+
+
+def kivi_cache(bits: int, group: int = 64) -> Cache:
+    """Kiểu KIVI: Key mỗi cột một thước, Value mỗi hàng một thước.
+
+    Outlier của Key nằm cố định ở vài cột, nên tách thước theo cột sẽ cô lập chúng.
+    Paper: https://arxiv.org/abs/2402.02750
+    """
+    layer = partial(QuantizedLayer, bits, group, PER_CHANNEL, PER_TOKEN)
+    return Cache(layer_class_to_replicate=layer)

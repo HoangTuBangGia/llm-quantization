@@ -2,7 +2,7 @@ import pytest
 import torch
 from transformers import DynamicCache
 
-from kvcache_quant_vi.cache import SimpleQuantizedLayer, simple_cache
+from kvcache_quant_vi.cache import PER_CHANNEL, PER_TOKEN, QuantizedLayer, kivi_cache, simple_cache
 from kvcache_quant_vi.evaluate import cache_nbytes, perplexity, read_context
 
 
@@ -13,7 +13,7 @@ def random_kv(tokens):
 
 def test_giu_dung_thu_tu_va_so_token():
     keys, values = random_kv(150)
-    layer = SimpleQuantizedLayer(bits=8, group=64)
+    layer = QuantizedLayer(bits=8, group=64)
     out_keys, out_values = layer.update(keys, values)
     assert layer.get_seq_length() == 150
     assert layer.old_keys.tokens == 128
@@ -22,11 +22,12 @@ def test_giu_dung_thu_tu_va_so_token():
     assert torch.equal(out_keys[:, :, 128:], keys[:, :, 128:])  # phần mới còn nguyên
 
 
-def test_doc_mot_luot_hay_tung_token_deu_luu_giong_nhau():
+@pytest.mark.parametrize("shared", [(), (PER_CHANNEL, PER_TOKEN)])
+def test_doc_mot_luot_hay_tung_token_deu_luu_giong_nhau(shared):
     keys, values = random_kv(70)
-    once = SimpleQuantizedLayer(bits=2, group=16)
+    once = QuantizedLayer(2, 16, *shared)
     once_out = once.update(keys, values)
-    slow = SimpleQuantizedLayer(bits=2, group=16)
+    slow = QuantizedLayer(2, 16, *shared)
     for t in range(70):
         slow_out = slow.update(keys[:, :, t : t + 1], values[:, :, t : t + 1])
     assert torch.equal(once_out[0], slow_out[0])
@@ -61,3 +62,23 @@ def test_bo_nho_giam_that(model, ids, bits):
         read_context(model, ids[:, :256], small)
     # Model test dùng float32, nên lý thuyết là 32 / bits lần.
     assert 0.9 * 32 / bits < cache_nbytes(full) / cache_nbytes(small) <= 32 / bits
+
+
+def test_kivi_co_so_thuoc_dung_nhu_thiet_ke():
+    keys, values = random_kv(64)  # 1 nhóm, 2 head, 64 token, 8 channel
+    layer = kivi_cache(4).layer_class_to_replicate()
+    layer.update(keys, values)
+    assert layer.old_keys.stored.scale.numel() == 2 * 8  # mỗi head, mỗi cột
+    assert layer.old_values.stored.scale.numel() == 2 * 64  # mỗi head, mỗi hàng
+
+
+def test_kivi_chan_duoc_outlier_o_cot_cua_key():
+    keys, values = random_kv(64)
+    keys[..., 3] *= 100
+    others = [c for c in range(8) if c != 3]
+
+    def error(make):
+        out, _ = make(4).layer_class_to_replicate().update(keys, values)
+        return (out - keys)[..., others].abs().mean()
+
+    assert error(kivi_cache) < error(simple_cache) / 5

@@ -1,7 +1,8 @@
 """Đo bản gốc hoặc bản nén và lưu kết quả vào results/.
 
     uv run python scripts/run_eval.py                              # bản gốc
-    uv run python scripts/run_eval.py --method simple --bits 8 4 2 # bản nén
+    uv run python scripts/run_eval.py --method simple --bits 8 4 2 # nén đơn giản
+    uv run python scripts/run_eval.py --method kivi --bits 8 4 2   # nén kiểu KIVI
 """
 
 import argparse
@@ -15,7 +16,7 @@ import torch
 import transformers
 from transformers import AutoModelForCausalLM, AutoTokenizer, DynamicCache
 
-from kvcache_quant_vi.cache import simple_cache
+from kvcache_quant_vi.cache import kivi_cache, simple_cache
 from kvcache_quant_vi.evaluate import memory_and_speed, needle_accuracy, perplexity
 
 
@@ -38,7 +39,7 @@ def git_commit() -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Đo chất lượng, bộ nhớ và tốc độ.")
     parser.add_argument("--model", default="Qwen/Qwen2.5-0.5B")
-    parser.add_argument("--method", choices=["baseline", "simple"], default="baseline")
+    parser.add_argument("--method", choices=["baseline", "simple", "kivi"], default="baseline")
     parser.add_argument("--bits", type=int, nargs="+", default=[8, 4, 2], help="chỉ dùng khi nén")
     parser.add_argument("--contexts", type=int, nargs="+", default=[512, 2048, 4096])
     parser.add_argument("--windows", type=int, default=8, help="số đoạn văn để tính perplexity")
@@ -68,7 +69,8 @@ def main() -> None:
     if args.method == "baseline":
         runs = {"baseline": DynamicCache}
     else:
-        runs = {f"simple_{b}bit": partial(simple_cache, b) for b in args.bits}
+        make = {"simple": simple_cache, "kivi": kivi_cache}[args.method]
+        runs = {f"{args.method}_{b}bit": partial(make, b) for b in args.bits}
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     print(f"{args.model} | {info['device']} | {dtype}")
