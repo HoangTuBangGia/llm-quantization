@@ -2,7 +2,14 @@ import pytest
 import torch
 from transformers import DynamicCache
 
-from kvcache_quant_vi.cache import PER_CHANNEL, PER_TOKEN, QuantizedLayer, kivi_cache, simple_cache
+from kvcache_quant_vi.cache import (
+    PER_CHANNEL,
+    PER_TOKEN,
+    QuantizedLayer,
+    kivi_cache,
+    random_rotation,
+    simple_cache,
+)
 from kvcache_quant_vi.evaluate import cache_nbytes, perplexity, read_context
 
 
@@ -102,3 +109,32 @@ def test_value_dung_so_bit_rieng():
     layer.update(keys, values)
     assert layer.old_keys.stored.bits == 4
     assert layer.old_values.stored.bits == 2
+
+
+def test_xoay_khong_doi_tich_vo_huong():
+    """Attention chỉ dựa vào tích vô hướng, nên phép xoay không được làm đổi nó."""
+    keys, queries = random_kv(10)
+    r = random_rotation(8, keys.device)
+    before = queries @ keys.transpose(-1, -2)
+    after = (queries @ r) @ (keys @ r).transpose(-1, -2)
+    assert torch.allclose(before, after, atol=1e-4)
+
+
+def test_xoay_roi_xoay_nguoc_ra_gia_tri_cu():
+    keys, values = random_kv(64)
+    layer = kivi_cache(8, rotate="both").layer_class_to_replicate()
+    out_keys, out_values = layer.update(keys, values)
+    assert torch.allclose(out_keys, keys, atol=0.05)
+    assert torch.allclose(out_values, values, atol=0.05)
+
+
+def test_xoay_giup_value_co_outlier_rai_rac():
+    _, values = random_kv(64)
+    values = torch.nn.functional.pad(values, (0, 56))  # chỉ 8 trong 64 cột có giá trị lớn
+    values = values + 0.1 * torch.randn(values.shape, generator=torch.Generator().manual_seed(1))
+
+    def error(rotate):
+        layer = kivi_cache(2, rotate=rotate).layer_class_to_replicate()
+        return (layer.update(values, values)[1] - values).pow(2).mean()
+
+    assert error("value") < error("none")

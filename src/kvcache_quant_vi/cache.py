@@ -7,7 +7,7 @@ rồi không bao giờ nén lại, nên sai số không bị cộng dồn. Luôn
     [nhóm 1 đã nén][nhóm 2 đã nén] ... [vài token mới nhất còn FP16]
 """
 
-from functools import partial
+from functools import lru_cache, partial
 
 import torch
 from torch import Tensor
@@ -22,17 +22,32 @@ PER_CHANNEL = (3,)  # các token chung thước, mỗi cột (channel) một th�
 PER_TOKEN = (4,)  # các cột chung thước, mỗi hàng (token) một thước riêng
 
 
+@lru_cache
+def random_rotation(channels: int, device: torch.device) -> Tensor:
+    """Ma trận xoay ngẫu nhiên [channel, channel], cố định và dùng chung cho mọi layer.
+
+    Ma trận này rất nhỏ (64 x 64 với Qwen2.5-0.5B) và không lớn theo context, nên
+    không tính vào bộ nhớ cache.
+    """
+    rng = torch.Generator().manual_seed(0)
+    q, _ = torch.linalg.qr(torch.randn(channels, channels, generator=rng))
+    return q.to(device)
+
+
 class CompressedGroups:
     """Các nhóm token đã nén của Key, hoặc của Value, trong một layer."""
 
-    def __init__(self, bits: int, group: int, shared: tuple[int, ...]):
+    def __init__(self, bits: int, group: int, shared: tuple[int, ...], rotate: bool = False):
         self.bits = bits
         self.group = group
         self.shared = shared
+        self.rotate = rotate
         self.stored: QuantizedTensor | None = None
 
     def append(self, x: Tensor) -> None:
         """Nén x [batch, head, token, channel]; số token phải chia hết cho `group`."""
+        if self.rotate:  # trộn các cột để outlier được dàn đều ra
+            x = (x.float() @ random_rotation(x.shape[-1], x.device)).to(x.dtype)
         # [batch, head, token, channel] -> [nhóm, batch, head, token trong nhóm, channel]
         groups = torch.stack(x.split(self.group, dim=2))
         new = quantize(groups, self.bits, dim=self.shared)
@@ -50,7 +65,10 @@ class CompressedGroups:
 
     def restore(self) -> Tensor:
         """Giải nén tất cả nhóm và ghép lại thành [batch, head, token, channel]."""
-        return torch.cat(self.stored.dequantize().unbind(0), dim=2)
+        x = torch.cat(self.stored.dequantize().unbind(0), dim=2)
+        if self.rotate:  # xoay ngược lại bằng ma trận chuyển vị
+            x = (x.float() @ random_rotation(x.shape[-1], x.device).T).to(x.dtype)
+        return x
 
     @property
     def tokens(self) -> int:
@@ -74,14 +92,16 @@ class QuantizedLayer(DynamicLayer):
         value_shared: tuple[int, ...] = ONE_RULER,
         recent: int = 0,
         value_bits: int | None = None,
+        rotate_keys: bool = False,
+        rotate_values: bool = False,
     ):
         super().__init__()
         if group % 4:
             raise ValueError("group phải chia hết cho 4 để các nhóm nằm trọn trong byte")
         self.group = group
         self.recent = recent
-        self.old_keys = CompressedGroups(bits, group, key_shared)
-        self.old_values = CompressedGroups(value_bits or bits, group, value_shared)
+        self.old_keys = CompressedGroups(bits, group, key_shared, rotate_keys)
+        self.old_values = CompressedGroups(value_bits or bits, group, value_shared, rotate_values)
 
     def update(self, key_states: Tensor, value_states: Tensor, *args, **kwargs):
         # 1. Ghi token mới vào phần FP16, giống cache gốc.
@@ -120,13 +140,31 @@ def simple_cache(bits: int, group: int = 64) -> Cache:
 
 
 def kivi_cache(
-    bits: int, group: int = 64, recent: int = 0, value_bits: int | None = None
+    bits: int,
+    group: int = 64,
+    recent: int = 0,
+    value_bits: int | None = None,
+    rotate: str = "none",
 ) -> Cache:
     """Kiểu KIVI: Key mỗi cột một thước, Value mỗi hàng một thước.
 
     Outlier của Key nằm cố định ở vài cột, nên tách thước theo cột sẽ cô lập chúng.
     `value_bits` cho phép Value dùng số bit khác với Key.
+    `rotate` là "none", "value" hoặc "both": xoay ngẫu nhiên trước khi nén, lấy ý
+    tưởng từ TurboQuant (không phải bản cài đầy đủ của phương pháp đó).
     Paper: https://arxiv.org/abs/2402.02750
     """
-    layer = partial(QuantizedLayer, bits, group, PER_CHANNEL, PER_TOKEN, recent, value_bits)
+    if rotate not in ("none", "value", "both"):
+        raise ValueError(f"rotate không hợp lệ: {rotate}")
+    layer = partial(
+        QuantizedLayer,
+        bits,
+        group,
+        key_shared=PER_CHANNEL,
+        value_shared=PER_TOKEN,
+        recent=recent,
+        value_bits=value_bits,
+        rotate_keys=rotate == "both",
+        rotate_values=rotate != "none",
+    )
     return Cache(layer_class_to_replicate=layer)
