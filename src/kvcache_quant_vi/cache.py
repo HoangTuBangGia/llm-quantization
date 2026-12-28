@@ -1,10 +1,10 @@
-"""KV cache đã nén, dùng thay cho cache gốc của Transformers.
+"""Compressed KV cache, a replacement for the default Transformers cache.
 
-Token mới được giữ tạm ở FP16. Cứ dư ra đủ `group` token thì nén cả nhóm một lần
-rồi không bao giờ nén lại, nên sai số không bị cộng dồn. Luôn chừa lại ít nhất
-`recent` token mới nhất ở FP16 (nếu đã đọc đủ nhiều):
+New tokens are kept in FP16. Once `group` extra tokens have accumulated, the group is
+compressed once and never again, so errors do not build up. At least the `recent`
+newest tokens always stay in FP16 (once that many have been read):
 
-    [nhóm 1 đã nén][nhóm 2 đã nén] ... [vài token mới nhất còn FP16]
+    [compressed group 1][compressed group 2] ... [newest tokens, still FP16]
 """
 
 from functools import lru_cache, partial
@@ -15,19 +15,19 @@ from transformers.cache_utils import Cache, DynamicLayer
 
 from kvcache_quant_vi.quant import QuantizedTensor, quantize
 
-# Khi nén, dữ liệu có dạng [nhóm, batch, head, token, channel] (chiều 0 đến 4).
-# Mỗi hằng số dưới đây liệt kê các chiều DÙNG CHUNG một thước.
-ONE_RULER = (1, 2, 3, 4)  # cả nhóm chung một thước
-PER_CHANNEL = (3,)  # các token chung thước, mỗi cột (channel) một thước riêng
-PER_TOKEN = (4,)  # các cột chung thước, mỗi hàng (token) một thước riêng
+# Data is compressed in shape [group, batch, head, token, channel] (dims 0 to 4).
+# Each constant lists the dimensions that SHARE one scale and offset.
+ONE_RULER = (1, 2, 3, 4)  # one scale for the whole group
+PER_CHANNEL = (3,)  # tokens share a scale: one scale per channel
+PER_TOKEN = (4,)  # channels share a scale: one scale per token
 
 
 @lru_cache
 def random_rotation(channels: int, device: torch.device) -> Tensor:
-    """Ma trận xoay ngẫu nhiên [channel, channel], cố định và dùng chung cho mọi layer.
+    """Random rotation matrix [channel, channel], fixed and shared by all layers.
 
-    Ma trận này rất nhỏ (64 x 64 với Qwen2.5-0.5B) và không lớn theo context, nên
-    không tính vào bộ nhớ cache.
+    It is tiny (64 x 64 for Qwen2.5-0.5B) and does not grow with the context, so it is
+    not counted in the cache size.
     """
     rng = torch.Generator().manual_seed(0)
     q, _ = torch.linalg.qr(torch.randn(channels, channels, generator=rng))
@@ -35,7 +35,7 @@ def random_rotation(channels: int, device: torch.device) -> Tensor:
 
 
 class CompressedGroups:
-    """Các nhóm token đã nén của Key, hoặc của Value, trong một layer."""
+    """Compressed token groups for the keys, or the values, of one layer."""
 
     def __init__(
         self,
@@ -49,17 +49,17 @@ class CompressedGroups:
         self.group = group
         self.shared = shared
         self.rotate = rotate
-        self.channel_group = channel_group  # cắt mỗi hàng thành các đoạn, mỗi đoạn một thước
+        self.channel_group = channel_group  # split each row into chunks, one scale per chunk
         self.stored: QuantizedTensor | None = None
 
     def append(self, x: Tensor) -> None:
-        """Nén x [batch, head, token, channel]; số token phải chia hết cho `group`."""
-        if self.rotate:  # trộn các cột để outlier được dàn đều ra
+        """Compress x [batch, head, token, channel]; tokens must be a multiple of `group`."""
+        if self.rotate:  # mix the channels so outliers are spread out
             x = (x.float() @ random_rotation(x.shape[-1], x.device)).to(x.dtype)
-        # [batch, head, token, channel] -> [nhóm, batch, head, token trong nhóm, channel]
+        # [batch, head, token, channel] -> [group, batch, head, token in group, channel]
         groups = torch.stack(x.split(self.group, dim=2))
         shared = self.shared
-        if self.channel_group:  # [..., channel] -> [..., đoạn, channel trong đoạn]
+        if self.channel_group:  # [..., channel] -> [..., chunk, channel in chunk]
             groups = groups.unflatten(-1, (-1, self.channel_group))
             shared = (5,)
         new = quantize(groups, self.bits, dim=shared)
@@ -76,12 +76,12 @@ class CompressedGroups:
         )
 
     def restore(self) -> Tensor:
-        """Giải nén tất cả nhóm và ghép lại thành [batch, head, token, channel]."""
+        """Decompress all groups into one tensor [batch, head, token, channel]."""
         groups = self.stored.dequantize()
         if self.channel_group:
             groups = groups.flatten(-2)
         x = torch.cat(groups.unbind(0), dim=2)
-        if self.rotate:  # xoay ngược lại bằng ma trận chuyển vị
+        if self.rotate:  # the transpose undoes the rotation
             x = (x.float() @ random_rotation(x.shape[-1], x.device).T).to(x.dtype)
         return x
 
@@ -95,7 +95,7 @@ class CompressedGroups:
 
 
 class QuantizedLayer(DynamicLayer):
-    """Cache nén của một layer. self.keys và self.values chỉ giữ phần còn FP16."""
+    """Compressed cache of one layer. self.keys and self.values hold only the FP16 part."""
 
     is_croppable = False
 
@@ -113,7 +113,7 @@ class QuantizedLayer(DynamicLayer):
     ):
         super().__init__()
         if group % 4:
-            raise ValueError("group phải chia hết cho 4 để các nhóm nằm trọn trong byte")
+            raise ValueError("group must be a multiple of 4 so that groups fill whole bytes")
         self.group = group
         self.recent = recent
         self.old_keys = CompressedGroups(bits, group, key_shared, rotate_keys)
@@ -122,19 +122,19 @@ class QuantizedLayer(DynamicLayer):
         )
 
     def update(self, key_states: Tensor, value_states: Tensor, *args, **kwargs):
-        # 1. Ghi token mới vào phần FP16, giống cache gốc.
+        # 1. Append the new tokens to the FP16 part, like the default cache.
         super().update(key_states, value_states)
 
-        # 2. Chừa lại `recent` token mới nhất; phần còn lại đủ nhóm thì nén.
+        # 2. Keep the `recent` newest tokens; compress the rest in full groups.
         full = (self.keys.shape[2] - self.recent) // self.group * self.group
         if full > 0:
             self.old_keys.append(self.keys[:, :, :full])
             self.old_values.append(self.values[:, :, :full])
-            # clone để giải phóng thật phần FP16 đã nén, thay vì chỉ che nó đi
+            # clone so the compressed FP16 memory is really freed, not just hidden
             self.keys = self.keys[:, :, full:].clone()
             self.values = self.values[:, :, full:].clone()
 
-        # 3. Trả về toàn bộ cho model dùng: phần giải nén + phần FP16.
+        # 3. Return everything to the model: decompressed part + FP16 part.
         if self.old_keys.stored is None:
             return self.keys, self.values
         return (
@@ -147,13 +147,13 @@ class QuantizedLayer(DynamicLayer):
 
     @property
     def nbytes(self) -> int:
-        """Số byte thật: phần đã nén, scale, offset và phần còn FP16."""
+        """Actual size in bytes: compressed data, scales, offsets and the FP16 part."""
         compressed = self.old_keys.nbytes + self.old_values.nbytes
         return compressed + self.keys.nbytes + self.values.nbytes
 
 
 def simple_cache(bits: int, group: int = 64) -> Cache:
-    """Cache nén đơn giản: mỗi nhóm token dùng chung một thước cho mọi channel."""
+    """Naive compressed cache: each token group shares one scale across all channels."""
     return Cache(layer_class_to_replicate=partial(QuantizedLayer, bits, group))
 
 
@@ -164,16 +164,16 @@ def kivi_cache(
     value_bits: int | None = None,
     rotate: str = "none",
 ) -> Cache:
-    """Kiểu KIVI: Key mỗi cột một thước, Value mỗi hàng một thước.
+    """KIVI-style cache: one scale per channel for keys, one per token for values.
 
-    Outlier của Key nằm cố định ở vài cột, nên tách thước theo cột sẽ cô lập chúng.
-    `value_bits` cho phép Value dùng số bit khác với Key.
-    `rotate` là "none", "value" hoặc "both": xoay ngẫu nhiên trước khi nén, lấy ý
-    tưởng từ TurboQuant (không phải bản cài đầy đủ của phương pháp đó).
+    Key outliers stay in a few fixed channels, so per-channel scales isolate them.
+    `value_bits` lets values use a different bit width than keys.
+    `rotate` is "none", "value" or "both": apply a random rotation before compressing,
+    an idea borrowed from TurboQuant (not a full implementation of that method).
     Paper: https://arxiv.org/abs/2402.02750
     """
     if rotate not in ("none", "value", "both"):
-        raise ValueError(f"rotate không hợp lệ: {rotate}")
+        raise ValueError(f"invalid rotate: {rotate}")
     layer = partial(
         QuantizedLayer,
         bits,
@@ -189,10 +189,10 @@ def kivi_cache(
 
 
 def kivi_original_cache(bits: int, value_bits: int | None = None) -> Cache:
-    """KIVI với thiết lập trong ví dụ context dài của tác giả: github.com/jy-yuan/KIVI
+    """KIVI with the settings of the authors' long-context example: github.com/jy-yuan/KIVI
 
-    Mỗi thước phủ 32 số (Key: 32 token của một cột, Value: 32 cột của một token), và
-    giữ ít nhất 32 token mới nhất ở FP16.
+    Each scale covers 32 numbers (keys: 32 tokens of a channel, values: 32 channels of a
+    token), and at least the 32 newest tokens stay in FP16.
     """
     layer = partial(
         QuantizedLayer,

@@ -5,7 +5,7 @@ from transformers import Qwen2Config, Qwen2ForCausalLM
 
 @pytest.fixture(scope="session")
 def model():
-    """Model tí hon với trọng số ngẫu nhiên, để test chạy nhanh trên CPU."""
+    """Tiny model with random weights, so tests run fast on CPU."""
     torch.manual_seed(0)
     config = Qwen2Config(
         vocab_size=100, hidden_size=32, intermediate_size=64, num_hidden_layers=2,

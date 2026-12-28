@@ -1,10 +1,10 @@
-"""Đo bản gốc hoặc bản nén và lưu kết quả vào results/.
+"""Evaluate the uncompressed or a compressed cache and save the results to results/.
 
-    uv run python scripts/run_eval.py                              # bản gốc
-    uv run python scripts/run_eval.py --method simple --bits 8 4 2 # nén đơn giản
-    uv run python scripts/run_eval.py --method kivi --bits 8 4 2   # KIVI, tự chọn thiết lập
-    uv run python scripts/run_eval.py --method kivi-orig --bits 4 2 # KIVI, thiết lập của tác giả
-    uv run python scripts/run_eval.py --method turbo --bits 4 3 2 --value-bits 2 # Key TurboQuant
+    uv run python scripts/run_eval.py                              # uncompressed
+    uv run python scripts/run_eval.py --method simple --bits 8 4 2 # naive
+    uv run python scripts/run_eval.py --method kivi --bits 8 4 2   # KIVI, custom settings
+    uv run python scripts/run_eval.py --method kivi-orig --bits 4 2 # KIVI, authors' settings
+    uv run python scripts/run_eval.py --method turbo --bits 4 3 2 --value-bits 2 # TurboQuant keys
 """
 
 import argparse
@@ -41,47 +41,60 @@ def git_commit() -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Đo chất lượng, bộ nhớ và tốc độ.")
+    parser = argparse.ArgumentParser(description="Measure quality, memory and speed.")
     parser.add_argument("--model", default="Qwen/Qwen2.5-0.5B")
     parser.add_argument(
         "--method",
         choices=["baseline", "simple", "kivi", "kivi-orig", "turbo"],
         default="baseline",
     )
-    parser.add_argument("--bits", type=int, nargs="+", default=[8, 4, 2], help="chỉ dùng khi nén")
-    parser.add_argument("--value-bits", type=int, help="số bit riêng cho Value")
-    parser.add_argument("--group", type=int, default=64, help="số token nén chung một lần")
-    parser.add_argument("--recent", type=int, default=0, help="số token mới nhất giữ FP16 (chỉ kivi)")
     parser.add_argument(
-        "--rotate", choices=["none", "value", "both"], default="none", help="xoay trước khi nén (chỉ kivi)"
+        "--bits", type=int, nargs="+", default=[8, 4, 2], help="only for compressed caches"
     )
-    parser.add_argument("--outliers", type=int, default=0, help="số cột outlier tách riêng (chỉ turbo)")
+    parser.add_argument("--value-bits", type=int, help="separate bit width for values")
+    parser.add_argument("--group", type=int, default=64, help="tokens compressed together")
     parser.add_argument(
-        "--no-sign-fix", action="store_true", help="tắt bước 1 bit sửa sai (chỉ turbo)"
+        "--recent", type=int, default=0, help="newest tokens kept in FP16 (kivi only)"
     )
-    parser.add_argument("--remove-bias", action="store_true", help="trừ bias của Key trước khi nén")
+    parser.add_argument(
+        "--rotate",
+        choices=["none", "value", "both"],
+        default="none",
+        help="rotate before compressing (kivi only)",
+    )
+    parser.add_argument(
+        "--outliers", type=int, default=0, help="outlier channels to separate (turbo only)"
+    )
+    parser.add_argument(
+        "--no-sign-fix",
+        action="store_true",
+        help="turn off the 1-bit error correction (turbo only)",
+    )
+    parser.add_argument(
+        "--remove-bias", action="store_true", help="subtract the key bias before compressing"
+    )
     parser.add_argument("--contexts", type=int, nargs="+", default=[512, 2048, 4096])
-    parser.add_argument("--windows", type=int, default=8, help="số đoạn văn để tính perplexity")
-    parser.add_argument("--trials", type=int, default=10, help="số lần thử tìm kim")
-    parser.add_argument("--text-file", type=Path, help="dùng file văn bản riêng thay cho WikiText-2")
+    parser.add_argument("--windows", type=int, default=8, help="passages used for perplexity")
+    parser.add_argument("--trials", type=int, default=10, help="needle trials")
+    parser.add_argument("--text-file", type=Path, help="use this text file instead of WikiText-2")
     parser.add_argument("--out-dir", type=Path, default=Path("results"))
     args = parser.parse_args()
     if args.method != "kivi" and (args.recent or args.rotate != "none"):
-        parser.error("--recent và --rotate chỉ dùng với --method kivi")
+        parser.error("--recent and --rotate require --method kivi")
     if args.method not in ("kivi", "simple") and args.group != 64:
-        parser.error("--group chỉ dùng với --method kivi hoặc simple")
+        parser.error("--group requires --method kivi or simple")
     if args.method != "turbo" and (args.outliers or args.no_sign_fix):
-        parser.error("--outliers và --no-sign-fix chỉ dùng với --method turbo")
+        parser.error("--outliers and --no-sign-fix require --method turbo")
     if args.method == "baseline" and args.remove_bias:
-        parser.error("--remove-bias chỉ dùng khi nén")
+        parser.error("--remove-bias requires a compressed method")
     if args.method in ("baseline", "simple") and args.value_bits:
-        parser.error("--value-bits không dùng với --method baseline hoặc simple")
+        parser.error("--value-bits cannot be used with --method baseline or simple")
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     dtype = torch.float16 if device == "cuda" else torch.float32
     tokenizer = AutoTokenizer.from_pretrained(args.model)
     model = AutoModelForCausalLM.from_pretrained(args.model, dtype=dtype).to(device).eval()
-    # verbose=False: văn bản dài hơn giới hạn của model, nhưng ta sẽ cắt nhỏ sau.
+    # verbose=False: the text exceeds the model's limit, but we split it up later.
     ids = tokenizer(load_text(args.text_file), return_tensors="pt", verbose=False).input_ids
 
     info = {
@@ -117,7 +130,7 @@ def main() -> None:
                 value_bits=args.value_bits,
                 rotate=args.rotate,
             )
-        # Ghi các lựa chọn khác mặc định vào tên, để kết quả không đè lên nhau.
+        # Put non-default options in the name so results do not overwrite each other.
         extra = f"_v{args.value_bits}bit" if args.value_bits else ""
         extra += f"_g{args.group}" if args.group != 64 else ""
         extra += f"_r{args.recent}" if args.recent else ""
@@ -132,7 +145,7 @@ def main() -> None:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     print(f"{args.model} | {info['device']} | {dtype}")
     print(
-        f"{'cách nén':<27} {'context':>8} {'perplexity':>11} {'tìm kim':>8} "
+        f"{'method':<32} {'context':>8} {'perplexity':>11} {'needle':>8} "
         f"{'cache MiB':>10} {'token/s':>8}"
     )
     for name, make_cache in runs.items():
@@ -150,16 +163,16 @@ def main() -> None:
                 **memory_and_speed(model, ids, context, make_cache=make_cache),
             }
             results.append(row)
-            # Lưu sau mỗi dòng, để phiên Kaggle bị ngắt cũng không mất kết quả đã đo.
+            # Save after every row so an interrupted Kaggle session loses nothing.
             report = {"method": name, **info, "results": results}
             out.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
             print(
-                f"{name:<27} {context:>8} {row['perplexity']:>11.2f} "
+                f"{name:<32} {context:>8} {row['perplexity']:>11.2f} "
                 f"{row['needle_accuracy']:>8.0%} {row['cache_mib']:>10.1f} "
                 f"{row['write_tokens_per_s']:>8.1f}",
                 flush=True,
             )
-    print(f"Đã lưu vào {args.out_dir}/")
+    print(f"Saved to {args.out_dir}/")
 
 
 if __name__ == "__main__":

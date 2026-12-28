@@ -12,7 +12,7 @@ def random_keys(tokens, seed=0):
 
 
 @pytest.mark.parametrize("bits", [1, 2, 3, 4])
-def test_vach_doi_xung_va_day_o_gan_0(bits):
+def test_levels_are_symmetric_and_denser_near_zero(bits):
     levels, _ = optimal_levels(64, bits, CPU)
     assert len(levels) == 2**bits
     assert torch.allclose(levels, -levels.flip(0), atol=1e-4)
@@ -22,7 +22,7 @@ def test_vach_doi_xung_va_day_o_gan_0(bits):
 
 
 @pytest.mark.parametrize("bits", [2, 3, 4, 5])
-def test_nen_tung_phan_giong_nen_mot_luot(bits):
+def test_appending_in_parts_equals_all_at_once(bits):
     keys = random_keys(50)
     once, parts = TurboKeys(bits), TurboKeys(bits)
     once.append(keys)
@@ -33,15 +33,15 @@ def test_nen_tung_phan_giong_nen_mot_luot(bits):
 
 
 @pytest.mark.parametrize("bits", [2, 3, 4, 5])
-def test_dung_so_bit_da_hua(bits):
+def test_size_matches_bit_budget(bits):
     keys = random_keys(50).half()
     store = TurboKeys(bits)
     store.append(keys)
-    # mỗi vector: 64 số x bits, cộng hai độ dài FP16
+    # per vector: 64 numbers x bits, plus two FP16 norms
     assert store.nbytes == 2 * 50 * (64 * bits // 8 + 4)
 
 
-def test_nhieu_bit_hon_thi_chinh_xac_hon():
+def test_more_bits_is_more_accurate():
     keys = random_keys(200)
 
     def error(bits):
@@ -52,30 +52,30 @@ def test_nhieu_bit_hon_thi_chinh_xac_hon():
     assert error(5) < error(4) < error(3) < error(2)
 
 
-def test_buoc_sua_sai_lam_tich_vo_huong_khong_lech():
-    """Không có bước 4, tích vô hướng bị co nhỏ lại một cách có hệ thống."""
+def test_sign_fix_makes_inner_products_unbiased():
+    """Without step 4, inner products shrink systematically."""
     keys = random_keys(4000)
     store = TurboKeys(2)
     store.append(keys)
 
     def slope():
-        # Tích vô hướng của mỗi Key với chính bản đã nén, so với giá trị đúng.
+        # Inner product of each key with its compressed copy, relative to the true value.
         return ((store.restore() * keys).sum() / (keys * keys).sum()).item()
 
     corrected = slope()
-    store.error_norms = torch.zeros_like(store.error_norms)  # tắt bước 4
+    store.error_norms = torch.zeros_like(store.error_norms)  # turn off step 4
     assert corrected == pytest.approx(1, abs=0.02)
     assert slope() < 0.8
 
 
-def test_vector_0_khong_loi():
+def test_zero_vector():
     store = TurboKeys(3)
     store.append(torch.zeros(1, 2, 4, 64))
     assert torch.equal(store.restore(), torch.zeros(1, 2, 4, 64))
 
 
 @pytest.mark.parametrize("make", [turbo_cache, kivi_original_cache])
-def test_layer_giu_dung_token_va_phan_fp16(make):
+def test_layer_keeps_tokens_and_fp16_part(make):
     keys, values = random_keys(100), random_keys(100, seed=1)
     layer = make(4).layer_class_to_replicate()
     for start in range(0, 100, 10):
@@ -87,25 +87,25 @@ def test_layer_giu_dung_token_va_phan_fp16(make):
     assert torch.equal(out_keys[:, :, 64:], keys[:, :, 64:])
     assert torch.equal(out_values[:, :, 64:], values[:, :, 64:])
     assert (out_values - values).abs().max() < 0.3
-    assert layer.old_values.stored.scale.numel() == 2 * 64 * 2  # head x token x 2 đoạn
+    assert layer.old_values.stored.scale.numel() == 2 * 64 * 2  # heads x tokens x 2 chunks
 
 
-def test_bao_loi_khi_so_bit_khong_ho_tro():
+def test_unsupported_bits_raises():
     with pytest.raises(ValueError):
         TurboKeys(8)
 
 
-def test_tat_buoc_4_thi_dung_het_bit_cho_vach():
+def test_without_sign_fix_all_bits_go_to_levels():
     keys = random_keys(50).half()
     store = TurboKeys(4, sign_fix=False)
     store.append(keys)
-    assert store.nbytes == 2 * 50 * (64 * 4 // 8 + 2)  # chỉ còn một độ dài FP16
+    assert store.nbytes == 2 * 50 * (64 * 4 // 8 + 2)  # only one FP16 norm left
     assert (store.restore() - keys).float().pow(2).mean() < 0.02
 
 
-def test_tach_outlier_giu_dung_thu_tu_cot_va_chinh_xac_hon():
+def test_outlier_split_keeps_channel_order_and_reduces_error():
     keys = random_keys(100)
-    keys[:, 0, :, 5] += 100  # mỗi head có outlier ở một cột khác nhau
+    keys[:, 0, :, 5] += 100  # each head has its outlier in a different channel
     keys[:, 1, :, 40] += 100
     split, whole = SplitTurboKeys(4, outliers=8), TurboKeys(4)
     for piece in keys.split([60, 40], dim=2):

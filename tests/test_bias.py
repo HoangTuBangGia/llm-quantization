@@ -12,7 +12,7 @@ from kvcache_quant_vi.turbo import turbo_cache
 
 @pytest.fixture(scope="module")
 def biased(model):
-    """Bản sao của model tí hon, với bias rất lớn ở một cột của Key."""
+    """Copy of the tiny model with a very large bias in one key channel."""
     model = copy.deepcopy(model)
     with torch.no_grad():
         for layer in model.model.layers:
@@ -22,8 +22,8 @@ def biased(model):
 
 
 @torch.inference_mode()
-def test_tinh_dung_phan_co_dinh_cua_key(biased, ids):
-    """Tắt phần W x thì Key trong cache phải đúng bằng RoPE(bias)."""
+def test_key_bias_matches_cached_keys(biased, ids):
+    """Without the W x part, cached keys must equal RoPE(bias)."""
     model = copy.deepcopy(biased)
     for layer in model.model.layers:
         layer.self_attn.k_proj.weight.zero_()
@@ -36,8 +36,8 @@ def test_tinh_dung_phan_co_dinh_cua_key(biased, ids):
 
 @pytest.mark.parametrize("make", [lambda: kivi_original_cache(4), lambda: turbo_cache(4)])
 @torch.inference_mode()
-def test_tru_bias_giup_key_chinh_xac_hon_va_khong_ton_bo_nho(biased, ids, make):
-    # head_dim của model tí hon là 8, nên Value không cắt được thành đoạn 32 cột
+def test_bias_removal_reduces_error_at_no_memory_cost(biased, ids, make):
+    # The tiny model has head_dim 8, so values cannot be split into chunks of 32 channels
     def make_small():
         layer_class = make().layer_class_to_replicate
         cache = make()
@@ -62,7 +62,7 @@ def test_tru_bias_giup_key_chinh_xac_hon_va_khong_ton_bo_nho(biased, ids, make):
     assert cache_nbytes(fixed) == cache_nbytes(plain)
 
 
-def test_bao_loi_khi_model_khong_co_bias(model):
+def test_model_without_bias_raises(model):
     model = copy.deepcopy(model)
     model.model.layers[0].self_attn.k_proj.bias = None
     with pytest.raises(ValueError):

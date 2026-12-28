@@ -13,7 +13,7 @@ from kvcache_quant_vi.evaluate import (
 )
 
 
-def test_perplexity_qua_cache_khop_voi_doc_mot_luot(model, ids):
+def test_perplexity_through_cache_matches_single_pass(model, ids):
     got = perplexity(model, ids, context=64, score=40, windows=1, step=7)
     with torch.inference_mode():
         logits = model(ids[:, :104]).logits[0, 63:103]
@@ -21,8 +21,8 @@ def test_perplexity_qua_cache_khop_voi_doc_mot_luot(model, ids):
     assert got == pytest.approx(math.exp(loss.item()), rel=1e-4)
 
 
-def test_pha_hong_cache_thi_perplexity_phai_doi(model, ids):
-    """Nếu test này sai, phép đo không hề đọc cache và mọi kết quả nén đều vô nghĩa."""
+def test_breaking_the_cache_changes_perplexity(model, ids):
+    """If this fails, the metric ignores the cache and all compression results are void."""
 
     class BrokenCache(DynamicCache):
         def update(self, keys, values, *args, **kwargs):
@@ -34,19 +34,19 @@ def test_pha_hong_cache_thi_perplexity_phai_doi(model, ids):
     assert abs(good - broken) > 1e-2
 
 
-def test_bo_nho_cache_dung_cong_thuc(model, ids):
+def test_cache_size_matches_formula(model, ids):
     cache = DynamicCache()
     with torch.inference_mode():
         read_context(model, ids[:, :50], cache)
-    # K và V x layer x head x số chiều mỗi head x token x 4 byte (float32)
+    # K and V x layers x heads x head_dim x tokens x 4 bytes (float32)
     assert cache_nbytes(cache) == 2 * 2 * 2 * 8 * 50 * 4
 
 
-def test_do_toc_do_tra_ve_so_duong(model, ids):
+def test_speed_is_positive(model, ids):
     assert all(v > 0 for v in memory_and_speed(model, ids, 64, new_tokens=4).values())
 
 
-def test_bao_loi_khi_van_ban_qua_ngan(model, ids):
+def test_short_text_raises(model, ids):
     with pytest.raises(ValueError):
         perplexity(model, ids, context=4096)
     with pytest.raises(ValueError):

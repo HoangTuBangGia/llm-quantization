@@ -1,9 +1,9 @@
-"""Trừ phần cố định của Key trước khi nén, không tốn thêm bộ nhớ cache.
+"""Remove the constant part of the keys before compression, at no extra cache cost.
 
-Một số model (như Qwen2.5) tính Key bằng K = W x + bias, rồi biến đổi theo vị trí
-của token (RoPE). `bias` giống nhau với mọi token và có thể rất lớn, làm lu mờ phần
-W x mang thông tin. Vì `bias` nằm sẵn trong model và vị trí token luôn biết trước,
-ta tính lại được chính xác phần cần trừ thay vì phải lưu nó:
+Some models (such as Qwen2.5) compute keys as K = W x + bias, then transform them by
+token position (RoPE). `bias` is the same for every token and can be so large that it
+drowns out W x, the informative part. Since `bias` is stored in the model and positions
+are always known, the part to subtract can be recomputed instead of stored:
 
     RoPE(W x + bias) - RoPE(bias) = RoPE(W x)
 """
@@ -14,14 +14,14 @@ from transformers.cache_utils import Cache
 
 
 class KeyBias:
-    """Phần cố định trong Key của một layer, tính được cho mọi vị trí."""
+    """Constant part of the keys of one layer, computable at any position."""
 
     def __init__(self, bias: Tensor, rotary):
         self.bias = bias  # [head, channel]
         self.rotary = rotary
 
     def at(self, start: int, end: int) -> Tensor:
-        """RoPE(bias) cho các token từ start đến end - 1: [1, head, token, channel]."""
+        """RoPE(bias) for tokens start to end - 1: [1, head, token, channel]."""
         positions = torch.arange(start, end, device=self.bias.device)[None]
         cos, sin = self.rotary(self.bias, positions)  # [1, token, channel]
         cos, sin = cos[:, None].float(), sin[:, None].float()
@@ -31,7 +31,7 @@ class KeyBias:
 
 
 class BiasRemoved:
-    """Bọc ngoài một kho Key bất kỳ: trừ bias trước khi cất, cộng lại khi lấy ra."""
+    """Wrap any key store: subtract the bias before storing, add it back when reading."""
 
     def __init__(self, store, bias: KeyBias):
         self.store = store
@@ -60,16 +60,16 @@ class BiasRemoved:
 
 
 def remove_key_bias(make_cache, model):
-    """Biến một hàm tạo cache nén thành hàm tạo cache nén có trừ bias.
+    """Turn a compressed cache factory into one that also removes the key bias.
 
-    Giả định token đầu tiên ở vị trí 0, tức là câu không có phần đệm ở bên trái.
+    Assumes the first token is at position 0, i.e. there is no left padding.
     """
     heads = model.config.num_key_value_heads
     biases = []
     for layer in model.model.layers:
         bias = layer.self_attn.k_proj.bias
         if bias is None:
-            raise ValueError("Model này không có bias trong Key, không có gì để trừ")
+            raise ValueError("This model has no key bias to remove")
         biases.append(KeyBias(bias.detach().view(heads, -1), model.model.rotary_emb))
 
     def make() -> Cache:

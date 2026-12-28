@@ -1,12 +1,12 @@
-"""Quantize cơ bản: đổi số thực thành số nguyên 2/4/8-bit và ngược lại.
+"""Basic quantization: map floats to 2/4/8-bit integers and back.
 
-Công thức dùng chung cho cả hai kiểu:
+Both modes share one formula:
 
-    q     = round((x - offset) / scale)      # số nguyên từ 0 đến levels
-    x_hat = q * scale + offset               # giá trị gần đúng của x
+    q     = round((x - offset) / scale)      # integer from 0 to levels
+    x_hat = q * scale + offset               # approximation of x
 
-Bất đối xứng: offset = min, dùng hết khoảng [min, max].
-Đối xứng:     khoảng [-absmax, absmax], số 0 luôn được giữ chính xác.
+Asymmetric: offset = min, uses the full range [min, max].
+Symmetric:  range [-absmax, absmax], zero is represented exactly.
 """
 
 from dataclasses import dataclass
@@ -15,16 +15,16 @@ import torch
 from torch import Tensor
 
 SUPPORTED_BITS = (2, 4, 8)
-PACKABLE_BITS = (1, 2, 4, 8)  # số nguyên chia hết 8 thì ghép vừa khít trong byte
+PACKABLE_BITS = (1, 2, 4, 8)  # widths that divide 8 pack evenly into bytes
 
 
 def _check_bits(bits: int, allowed: tuple[int, ...]) -> None:
     if bits not in allowed:
-        raise ValueError(f"bits phải thuộc {allowed}, nhận được {bits}")
+        raise ValueError(f"bits must be one of {allowed}, got {bits}")
 
 
 def pack(q: Tensor, bits: int) -> Tensor:
-    """Ghép các số nguyên nhỏ vào từng byte. Ví dụ 2-bit: 4 số thành 1 byte."""
+    """Pack small integers into bytes, e.g. four 2-bit values into one byte."""
     _check_bits(bits, PACKABLE_BITS)
     per_byte = 8 // bits
     flat = q.reshape(-1).to(torch.uint8)
@@ -38,7 +38,7 @@ def pack(q: Tensor, bits: int) -> Tensor:
 
 
 def unpack(packed: Tensor, bits: int, shape: torch.Size) -> Tensor:
-    """Tách các byte trở lại thành số nguyên, bỏ phần đệm ở cuối."""
+    """Split bytes back into integers and drop the padding at the end."""
     _check_bits(bits, PACKABLE_BITS)
     mask = 2**bits - 1
     parts = [(packed >> (bits * i)) & mask for i in range(8 // bits)]
@@ -47,7 +47,7 @@ def unpack(packed: Tensor, bits: int, shape: torch.Size) -> Tensor:
 
 @dataclass
 class QuantizedTensor:
-    """Tensor đã nén: số nguyên đóng gói, cộng scale và offset để giải nén."""
+    """Compressed tensor: packed integers plus the scale and offset to restore them."""
 
     packed: Tensor
     scale: Tensor
@@ -62,7 +62,7 @@ class QuantizedTensor:
 
     @property
     def nbytes(self) -> int:
-        """Số byte thật, tính cả scale và offset."""
+        """Actual size in bytes, including scale and offset."""
         return self.packed.nbytes + self.scale.nbytes + self.offset.nbytes
 
 
@@ -72,28 +72,28 @@ def quantize(
     dim: int | tuple[int, ...] | None = None,
     symmetric: bool = False,
 ) -> QuantizedTensor:
-    """Nén x xuống `bits` bit.
+    """Quantize x to `bits` bits.
 
-    `dim` là các chiều dùng chung một scale. Với x có shape [token, channel]:
-        dim=None -> cả tensor chung một scale
-        dim=0    -> mỗi channel một scale (KIVI dùng cho key)
-        dim=1    -> mỗi token một scale   (KIVI dùng cho value)
+    `dim` lists the dimensions that share one scale. For x of shape [token, channel]:
+        dim=None -> one scale for the whole tensor
+        dim=0    -> one scale per channel (KIVI keys)
+        dim=1    -> one scale per token   (KIVI values)
     """
     _check_bits(bits, SUPPORTED_BITS)
     if dim is None:
         dim = tuple(range(x.ndim))
 
-    xf = x.float()  # tính ở float32 để tránh tràn số của FP16
+    xf = x.float()  # compute in float32 to avoid FP16 overflow
     if symmetric:
         high = xf.abs().amax(dim=dim, keepdim=True)
         low = -high
-        levels = 2**bits - 2  # số mức chẵn thì số 0 mới nằm đúng giữa
+        levels = 2**bits - 2  # an even number of steps puts zero exactly in the middle
     else:
         low = xf.amin(dim=dim, keepdim=True)
         high = xf.amax(dim=dim, keepdim=True)
         levels = 2**bits - 1
 
-    # Lưu scale và offset cùng kiểu với x, nên phải ép kiểu TRƯỚC khi tính q.
+    # scale and offset are stored in x's dtype, so cast them BEFORE computing q.
     scale = ((high - low) / levels).to(x.dtype)
     scale = torch.where(scale == 0, torch.ones_like(scale), scale)
     if symmetric:

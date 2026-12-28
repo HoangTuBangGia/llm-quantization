@@ -1,4 +1,4 @@
-"""Xem một outlier làm hỏng kết quả nén thế nào."""
+"""Show how a single outlier ruins quantization."""
 
 import torch
 
@@ -14,20 +14,20 @@ def show(values: list[float]) -> None:
     print()
 
 
-print("--- 2-bit, không có outlier ---")
+print("--- 2-bit, no outlier ---")
 show([-1.0, 0.2, 0.6, 2.0])
-print("--- 2-bit, có outlier 20.0 ---")
+print("--- 2-bit, with outlier 20.0 ---")
 show([-1.0, 0.2, 0.6, 20.0])
 
-print("--- Tensor 1024 token x 64 channel (FP16), channel 0 lớn gấp 50 lần ---")
+print("--- 1024 tokens x 64 channels (FP16), channel 0 is 50 times larger ---")
 torch.manual_seed(0)
 x = torch.randn(1024, 64)
 x[:, 0] *= 50
 x = x.half()
-print(f"{'bit':>3}  {'dùng chung scale':<16}  {'sai số*':>8}  {'nhỏ hơn FP16':>12}")
+print(f"{'bits':>4}  {'one scale per':<13}  {'error*':>8}  {'vs FP16':>12}")
 for bits in (8, 4, 2):
-    for name, dim in (("cả tensor", None), ("theo channel", 0), ("theo token", 1)):
+    for name, dim in (("tensor", None), ("channel", 0), ("token", 1)):
         qx = quantize(x, bits, dim=dim)
         error = (qx.dequantize() - x)[:, 1:].float().abs().mean().item()
-        print(f"{bits:>3}  {name:<16}  {error:>8.3f}  {x.nbytes / qx.nbytes:>11.2f}x")
-print("* sai số trung bình của 63 channel bình thường")
+        print(f"{bits:>4}  {name:<13}  {error:>8.3f}  {x.nbytes / qx.nbytes:>11.2f}x")
+print("* mean error of the 63 normal channels")

@@ -1,9 +1,9 @@
-"""Bốn phép đo: perplexity, tìm kim trong đống rơm, bộ nhớ cache, tốc độ.
+"""Four measurements: perplexity, needle in a haystack, cache size and speed.
 
-Mọi phép đo đều cho model đọc văn bản qua KV cache theo từng khúc. Nhờ vậy, khi
-thay cache gốc bằng cache nén, kết quả đo sẽ phản ánh đúng ảnh hưởng của việc nén.
+Every measurement makes the model read text through the KV cache in chunks. Replacing the
+default cache with a compressed one therefore shows the real effect of compression.
 
-`make_cache` là hàm tạo cache mới. Mặc định là DynamicCache, cache gốc không nén.
+`make_cache` creates a new cache. The default is DynamicCache, which is uncompressed.
 """
 
 import math
@@ -18,17 +18,17 @@ MakeCache = Callable[[], Cache]
 
 
 def read_context(model, ids: Tensor, cache, chunk: int = 512) -> Tensor:
-    """Cho model đọc `ids` [1, n] theo từng khúc; trả về điểm dự đoán token kế tiếp."""
+    """Feed `ids` [1, n] to the model in chunks; return the scores for the next token."""
     for part in ids.split(chunk, dim=1):
         out = model(part, cache=cache, use_cache=True, logits_to_keep=1)
     return out.logits[:, -1]
 
 
 def cache_nbytes(cache) -> int:
-    """Số byte của tất cả Key và Value đang lưu trong cache."""
+    """Size in bytes of all keys and values stored in the cache."""
     total = 0
     for layer in cache.layers:
-        if hasattr(layer, "nbytes"):  # cache nén của ta tự biết đếm
+        if hasattr(layer, "nbytes"):  # our compressed caches report their own size
             total += layer.nbytes
         else:
             total += layer.keys.nbytes + layer.values.nbytes
@@ -45,20 +45,20 @@ def perplexity(
     step: int = 32,
     make_cache: MakeCache = DynamicCache,
 ) -> float:
-    """Đọc `context` token, rồi chấm điểm dự đoán `score` token tiếp theo.
+    """Read `context` tokens, then score the predictions of the next `score` tokens.
 
-    Lặp lại trên `windows` đoạn văn khác nhau và lấy trung bình.
+    Average over `windows` different passages.
     """
     size = context + score
     if ids.shape[1] < size * windows:
-        raise ValueError(f"Cần {size * windows} token, văn bản chỉ có {ids.shape[1]}")
+        raise ValueError(f"Need {size * windows} tokens, but the text has only {ids.shape[1]}")
 
     total = 0.0
     for w in range(windows):
         window = ids[:, w * size : (w + 1) * size].to(model.device)
         cache = make_cache()
         logits = [read_context(model, window[:, :context], cache)[:, None]]
-        # Token cuối cùng chỉ dùng làm đáp án, không cần cho model đọc.
+        # The last token is only an answer, so the model does not need to read it.
         for part in window[:, context:-1].split(step, dim=1):
             logits.append(model(part, cache=cache, use_cache=True).logits)
         predicted = torch.cat(logits, dim=1)[0].float()
@@ -76,9 +76,9 @@ def needle_accuracy(
     trials: int = 10,
     make_cache: MakeCache = DynamicCache,
 ) -> float:
-    """Giấu một mã số vào văn bản dài rồi hỏi lại. Trả về tỉ lệ trả lời đúng."""
+    """Hide a code in a long text, then ask for it. Return the fraction of right answers."""
     if ids.shape[1] < context:
-        raise ValueError(f"Cần {context} token, văn bản chỉ có {ids.shape[1]}")
+        raise ValueError(f"Need {context} tokens, but the text has only {ids.shape[1]}")
     rng = torch.Generator().manual_seed(0)
 
     def encode(text: str) -> Tensor:
@@ -90,10 +90,10 @@ def needle_accuracy(
         needle = encode(f"\nThe secret code is {code}. Remember it.\n")
         question = encode("\nQuestion: What is the secret code?\nAnswer: The secret code is")
         filler_len = context - needle.shape[1] - question.shape[1]
-        # Mỗi lần thử lấy một đoạn khác; hết văn bản thì quay lại từ đầu.
+        # Each trial uses a different passage, wrapping around at the end of the text.
         begin = t * filler_len % (ids.shape[1] - filler_len + 1)
         filler = ids[:, begin : begin + filler_len]
-        position = int(filler_len * (t + 0.5) / trials)  # rải đều từ đầu đến cuối
+        position = int(filler_len * (t + 0.5) / trials)  # spread evenly from start to end
         prompt = torch.cat(
             [filler[:, :position], needle, filler[:, position:], question], dim=1
         ).to(model.device)
@@ -116,15 +116,15 @@ def memory_and_speed(
     new_tokens: int = 64,
     make_cache: MakeCache = DynamicCache,
 ) -> dict[str, float]:
-    """Đo số byte của cache sau khi đọc context, và tốc độ sinh token."""
+    """Measure the cache size after reading the context, and the generation speed."""
 
     def now() -> float:
         if model.device.type == "cuda":
-            torch.cuda.synchronize()  # GPU chạy ngầm, phải đợi xong mới bấm giờ
+            torch.cuda.synchronize()  # the GPU runs asynchronously: wait before reading the clock
         return time.perf_counter()
 
     prompt = ids[:, :context].to(model.device)
-    read_context(model, prompt[:, :64], make_cache())  # chạy nháp cho GPU nóng máy
+    read_context(model, prompt[:, :64], make_cache())  # warm up the GPU
 
     cache = make_cache()
     start = now()
