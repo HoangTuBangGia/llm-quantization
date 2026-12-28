@@ -1,0 +1,38 @@
+{
+  "method": "kivi-orig_4bit_v2bit",
+  "model": "Qwen/Qwen2.5-0.5B",
+  "dtype": "torch.float16",
+  "text": "wikitext-2-raw-v1/test",
+  "windows": 8,
+  "trials": 10,
+  "device": "NVIDIA GeForce RTX 3050 Laptop GPU",
+  "torch": "2.16.0+cu132",
+  "transformers": "5.27.1",
+  "commit": "3a78514",
+  "results": [
+    {
+      "context": 512,
+      "perplexity": 13.228898533230982,
+      "needle_accuracy": 1.0,
+      "cache_mib": 1.78125,
+      "read_tokens_per_s": 10717.011839182856,
+      "write_tokens_per_s": 45.461080355730815
+    },
+    {
+      "context": 2048,
+      "perplexity": 11.581840451085158,
+      "needle_accuracy": 1.0,
+      "cache_mib": 6.28125,
+      "read_tokens_per_s": 8960.065290893755,
+      "write_tokens_per_s": 42.855185484824666
+    },
+    {
+      "context": 4096,
+      "perplexity": 9.815955056568871,
+      "needle_accuracy": 1.0,
+      "cache_mib": 12.28125,
+      "read_tokens_per_s": 7725.191170929941,
+      "write_tokens_per_s": 39.9258686914046
+    }
+  ]
+}

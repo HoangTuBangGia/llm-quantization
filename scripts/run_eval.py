@@ -2,7 +2,9 @@
 
     uv run python scripts/run_eval.py                              # bản gốc
     uv run python scripts/run_eval.py --method simple --bits 8 4 2 # nén đơn giản
-    uv run python scripts/run_eval.py --method kivi --bits 8 4 2   # nén kiểu KIVI
+    uv run python scripts/run_eval.py --method kivi --bits 8 4 2   # KIVI, tự chọn thiết lập
+    uv run python scripts/run_eval.py --method kivi-orig --bits 4 2 # KIVI, thiết lập của tác giả
+    uv run python scripts/run_eval.py --method turbo --bits 4 3 2 --value-bits 2 # Key TurboQuant
 """
 
 import argparse
@@ -16,8 +18,9 @@ import torch
 import transformers
 from transformers import AutoModelForCausalLM, AutoTokenizer, DynamicCache
 
-from kvcache_quant_vi.cache import kivi_cache, simple_cache
+from kvcache_quant_vi.cache import kivi_cache, kivi_original_cache, simple_cache
 from kvcache_quant_vi.evaluate import memory_and_speed, needle_accuracy, perplexity
+from kvcache_quant_vi.turbo import turbo_cache
 
 
 def load_text(path: Path | None) -> str:
@@ -39,9 +42,13 @@ def git_commit() -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Đo chất lượng, bộ nhớ và tốc độ.")
     parser.add_argument("--model", default="Qwen/Qwen2.5-0.5B")
-    parser.add_argument("--method", choices=["baseline", "simple", "kivi"], default="baseline")
+    parser.add_argument(
+        "--method",
+        choices=["baseline", "simple", "kivi", "kivi-orig", "turbo"],
+        default="baseline",
+    )
     parser.add_argument("--bits", type=int, nargs="+", default=[8, 4, 2], help="chỉ dùng khi nén")
-    parser.add_argument("--value-bits", type=int, help="số bit riêng cho Value (chỉ kivi)")
+    parser.add_argument("--value-bits", type=int, help="số bit riêng cho Value")
     parser.add_argument("--group", type=int, default=64, help="số token nén chung một lần")
     parser.add_argument("--recent", type=int, default=0, help="số token mới nhất giữ FP16 (chỉ kivi)")
     parser.add_argument(
@@ -53,10 +60,12 @@ def main() -> None:
     parser.add_argument("--text-file", type=Path, help="dùng file văn bản riêng thay cho WikiText-2")
     parser.add_argument("--out-dir", type=Path, default=Path("results"))
     args = parser.parse_args()
-    if args.method != "kivi" and (
-        args.value_bits or args.recent or args.rotate != "none"
-    ):
-        parser.error("--value-bits, --recent và --rotate chỉ dùng với --method kivi")
+    if args.method != "kivi" and (args.recent or args.rotate != "none"):
+        parser.error("--recent và --rotate chỉ dùng với --method kivi")
+    if args.method not in ("kivi", "simple") and args.group != 64:
+        parser.error("--group chỉ dùng với --method kivi hoặc simple")
+    if args.method in ("baseline", "simple") and args.value_bits:
+        parser.error("--value-bits không dùng với --method baseline hoặc simple")
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     dtype = torch.float16 if device == "cuda" else torch.float32
@@ -81,6 +90,10 @@ def main() -> None:
     else:
         if args.method == "simple":
             make = partial(simple_cache, group=args.group)
+        elif args.method == "kivi-orig":
+            make = partial(kivi_original_cache, value_bits=args.value_bits)
+        elif args.method == "turbo":
+            make = partial(turbo_cache, value_bits=args.value_bits)
         else:
             make = partial(
                 kivi_cache,

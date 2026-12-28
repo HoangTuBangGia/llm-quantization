@@ -1,0 +1,22 @@
+{
+  "method": "turbo_4bit_v2bit",
+  "model": "Qwen/Qwen2.5-0.5B",
+  "dtype": "torch.float16",
+  "text": "wikitext-2-raw-v1/test",
+  "windows": 8,
+  "trials": 10,
+  "device": "NVIDIA GeForce RTX 3050 Laptop GPU",
+  "torch": "2.16.0+cu132",
+  "transformers": "5.27.1",
+  "commit": "3a78514",
+  "results": [
+    {
+      "context": 2048,
+      "perplexity": 768.1517905902753,
+      "needle_accuracy": 0.0,
+      "cache_mib": 5.912109375,
+      "read_tokens_per_s": 7522.268845005794,
+      "write_tokens_per_s": 28.91576561514534
+    }
+  ]
+}

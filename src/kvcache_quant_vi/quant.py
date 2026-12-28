@@ -15,16 +15,17 @@ import torch
 from torch import Tensor
 
 SUPPORTED_BITS = (2, 4, 8)
+PACKABLE_BITS = (1, 2, 4, 8)  # số nguyên chia hết 8 thì ghép vừa khít trong byte
 
 
-def _check_bits(bits: int) -> None:
-    if bits not in SUPPORTED_BITS:
-        raise ValueError(f"bits phải thuộc {SUPPORTED_BITS}, nhận được {bits}")
+def _check_bits(bits: int, allowed: tuple[int, ...]) -> None:
+    if bits not in allowed:
+        raise ValueError(f"bits phải thuộc {allowed}, nhận được {bits}")
 
 
 def pack(q: Tensor, bits: int) -> Tensor:
     """Ghép các số nguyên nhỏ vào từng byte. Ví dụ 2-bit: 4 số thành 1 byte."""
-    _check_bits(bits)
+    _check_bits(bits, PACKABLE_BITS)
     per_byte = 8 // bits
     flat = q.reshape(-1).to(torch.uint8)
     padding = -flat.numel() % per_byte
@@ -38,7 +39,7 @@ def pack(q: Tensor, bits: int) -> Tensor:
 
 def unpack(packed: Tensor, bits: int, shape: torch.Size) -> Tensor:
     """Tách các byte trở lại thành số nguyên, bỏ phần đệm ở cuối."""
-    _check_bits(bits)
+    _check_bits(bits, PACKABLE_BITS)
     mask = 2**bits - 1
     parts = [(packed >> (bits * i)) & mask for i in range(8 // bits)]
     return torch.stack(parts, dim=-1).reshape(-1)[: shape.numel()].view(shape)
@@ -78,7 +79,7 @@ def quantize(
         dim=0    -> mỗi channel một scale (KIVI dùng cho key)
         dim=1    -> mỗi token một scale   (KIVI dùng cho value)
     """
-    _check_bits(bits)
+    _check_bits(bits, SUPPORTED_BITS)
     if dim is None:
         dim = tuple(range(x.ndim))
 

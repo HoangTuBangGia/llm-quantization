@@ -37,11 +37,19 @@ def random_rotation(channels: int, device: torch.device) -> Tensor:
 class CompressedGroups:
     """Các nhóm token đã nén của Key, hoặc của Value, trong một layer."""
 
-    def __init__(self, bits: int, group: int, shared: tuple[int, ...], rotate: bool = False):
+    def __init__(
+        self,
+        bits: int,
+        group: int,
+        shared: tuple[int, ...],
+        rotate: bool = False,
+        channel_group: int | None = None,
+    ):
         self.bits = bits
         self.group = group
         self.shared = shared
         self.rotate = rotate
+        self.channel_group = channel_group  # cắt mỗi hàng thành các đoạn, mỗi đoạn một thước
         self.stored: QuantizedTensor | None = None
 
     def append(self, x: Tensor) -> None:
@@ -50,7 +58,11 @@ class CompressedGroups:
             x = (x.float() @ random_rotation(x.shape[-1], x.device)).to(x.dtype)
         # [batch, head, token, channel] -> [nhóm, batch, head, token trong nhóm, channel]
         groups = torch.stack(x.split(self.group, dim=2))
-        new = quantize(groups, self.bits, dim=self.shared)
+        shared = self.shared
+        if self.channel_group:  # [..., channel] -> [..., đoạn, channel trong đoạn]
+            groups = groups.unflatten(-1, (-1, self.channel_group))
+            shared = (5,)
+        new = quantize(groups, self.bits, dim=shared)
         if self.stored is None:
             self.stored = new
             return
@@ -65,7 +77,10 @@ class CompressedGroups:
 
     def restore(self) -> Tensor:
         """Giải nén tất cả nhóm và ghép lại thành [batch, head, token, channel]."""
-        x = torch.cat(self.stored.dequantize().unbind(0), dim=2)
+        groups = self.stored.dequantize()
+        if self.channel_group:
+            groups = groups.flatten(-2)
+        x = torch.cat(groups.unbind(0), dim=2)
         if self.rotate:  # xoay ngược lại bằng ma trận chuyển vị
             x = (x.float() @ random_rotation(x.shape[-1], x.device).T).to(x.dtype)
         return x
@@ -94,6 +109,7 @@ class QuantizedLayer(DynamicLayer):
         value_bits: int | None = None,
         rotate_keys: bool = False,
         rotate_values: bool = False,
+        value_group: int | None = None,
     ):
         super().__init__()
         if group % 4:
@@ -101,7 +117,9 @@ class QuantizedLayer(DynamicLayer):
         self.group = group
         self.recent = recent
         self.old_keys = CompressedGroups(bits, group, key_shared, rotate_keys)
-        self.old_values = CompressedGroups(value_bits or bits, group, value_shared, rotate_values)
+        self.old_values = CompressedGroups(
+            value_bits or bits, group, value_shared, rotate_values, value_group
+        )
 
     def update(self, key_states: Tensor, value_states: Tensor, *args, **kwargs):
         # 1. Ghi token mới vào phần FP16, giống cache gốc.
@@ -166,5 +184,24 @@ def kivi_cache(
         value_bits=value_bits,
         rotate_keys=rotate == "both",
         rotate_values=rotate != "none",
+    )
+    return Cache(layer_class_to_replicate=layer)
+
+
+def kivi_original_cache(bits: int, value_bits: int | None = None) -> Cache:
+    """KIVI với thiết lập trong ví dụ context dài của tác giả: github.com/jy-yuan/KIVI
+
+    Mỗi thước phủ 32 số (Key: 32 token của một cột, Value: 32 cột của một token), và
+    giữ ít nhất 32 token mới nhất ở FP16.
+    """
+    layer = partial(
+        QuantizedLayer,
+        bits,
+        group=32,
+        key_shared=PER_CHANNEL,
+        value_shared=PER_TOKEN,
+        recent=32,
+        value_bits=value_bits,
+        value_group=32,
     )
     return Cache(layer_class_to_replicate=layer)
