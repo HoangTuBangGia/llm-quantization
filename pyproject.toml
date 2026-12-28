@@ -1,0 +1,27 @@
+[project]
+name = "kvcache-quant-vi"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "HoangTuBangGia", email = "hungnguyenhuy0912@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "accelerate>=1.16.0",
+    "datasets>=5.2.0",
+    "torch>=2.16.0",
+    "transformers>=5.27.1",
+]
+
+[project.scripts]
+kvcache-quant-vi = "kvcache_quant_vi:main"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
