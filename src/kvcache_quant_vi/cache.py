@@ -1,7 +1,8 @@
 """KV cache đã nén, dùng thay cho cache gốc của Transformers.
 
-Token mới được giữ tạm ở FP16. Cứ đủ `group` token thì nén cả nhóm một lần rồi
-không bao giờ nén lại, nên sai số không bị cộng dồn:
+Token mới được giữ tạm ở FP16. Cứ dư ra đủ `group` token thì nén cả nhóm một lần
+rồi không bao giờ nén lại, nên sai số không bị cộng dồn. Luôn chừa lại ít nhất
+`recent` token mới nhất ở FP16 (nếu đã đọc đủ nhiều):
 
     [nhóm 1 đã nén][nhóm 2 đã nén] ... [vài token mới nhất còn FP16]
 """
@@ -71,21 +72,24 @@ class QuantizedLayer(DynamicLayer):
         group: int = 64,
         key_shared: tuple[int, ...] = ONE_RULER,
         value_shared: tuple[int, ...] = ONE_RULER,
+        recent: int = 0,
+        value_bits: int | None = None,
     ):
         super().__init__()
         if group % 4:
             raise ValueError("group phải chia hết cho 4 để các nhóm nằm trọn trong byte")
         self.group = group
+        self.recent = recent
         self.old_keys = CompressedGroups(bits, group, key_shared)
-        self.old_values = CompressedGroups(bits, group, value_shared)
+        self.old_values = CompressedGroups(value_bits or bits, group, value_shared)
 
     def update(self, key_states: Tensor, value_states: Tensor, *args, **kwargs):
         # 1. Ghi token mới vào phần FP16, giống cache gốc.
         super().update(key_states, value_states)
 
-        # 2. Đủ nhóm thì nén, phần lẻ để lại chờ lần sau.
-        full = self.keys.shape[2] // self.group * self.group
-        if full:
+        # 2. Chừa lại `recent` token mới nhất; phần còn lại đủ nhóm thì nén.
+        full = (self.keys.shape[2] - self.recent) // self.group * self.group
+        if full > 0:
             self.old_keys.append(self.keys[:, :, :full])
             self.old_values.append(self.values[:, :, :full])
             # clone để giải phóng thật phần FP16 đã nén, thay vì chỉ che nó đi
@@ -115,11 +119,14 @@ def simple_cache(bits: int, group: int = 64) -> Cache:
     return Cache(layer_class_to_replicate=partial(QuantizedLayer, bits, group))
 
 
-def kivi_cache(bits: int, group: int = 64) -> Cache:
+def kivi_cache(
+    bits: int, group: int = 64, recent: int = 0, value_bits: int | None = None
+) -> Cache:
     """Kiểu KIVI: Key mỗi cột một thước, Value mỗi hàng một thước.
 
     Outlier của Key nằm cố định ở vài cột, nên tách thước theo cột sẽ cô lập chúng.
+    `value_bits` cho phép Value dùng số bit khác với Key.
     Paper: https://arxiv.org/abs/2402.02750
     """
-    layer = partial(QuantizedLayer, bits, group, PER_CHANNEL, PER_TOKEN)
+    layer = partial(QuantizedLayer, bits, group, PER_CHANNEL, PER_TOKEN, recent, value_bits)
     return Cache(layer_class_to_replicate=layer)

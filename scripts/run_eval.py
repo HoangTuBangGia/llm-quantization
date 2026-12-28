@@ -41,12 +41,17 @@ def main() -> None:
     parser.add_argument("--model", default="Qwen/Qwen2.5-0.5B")
     parser.add_argument("--method", choices=["baseline", "simple", "kivi"], default="baseline")
     parser.add_argument("--bits", type=int, nargs="+", default=[8, 4, 2], help="chỉ dùng khi nén")
+    parser.add_argument("--value-bits", type=int, help="số bit riêng cho Value (chỉ kivi)")
+    parser.add_argument("--group", type=int, default=64, help="số token nén chung một lần")
+    parser.add_argument("--recent", type=int, default=0, help="số token mới nhất giữ FP16 (chỉ kivi)")
     parser.add_argument("--contexts", type=int, nargs="+", default=[512, 2048, 4096])
     parser.add_argument("--windows", type=int, default=8, help="số đoạn văn để tính perplexity")
     parser.add_argument("--trials", type=int, default=10, help="số lần thử tìm kim")
     parser.add_argument("--text-file", type=Path, help="dùng file văn bản riêng thay cho WikiText-2")
     parser.add_argument("--out-dir", type=Path, default=Path("results"))
     args = parser.parse_args()
+    if args.method != "kivi" and (args.value_bits or args.recent):
+        parser.error("--value-bits và --recent chỉ dùng với --method kivi")
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     dtype = torch.float16 if device == "cuda" else torch.float32
@@ -69,13 +74,22 @@ def main() -> None:
     if args.method == "baseline":
         runs = {"baseline": DynamicCache}
     else:
-        make = {"simple": simple_cache, "kivi": kivi_cache}[args.method]
-        runs = {f"{args.method}_{b}bit": partial(make, b) for b in args.bits}
+        if args.method == "simple":
+            make = partial(simple_cache, group=args.group)
+        else:
+            make = partial(
+                kivi_cache, group=args.group, recent=args.recent, value_bits=args.value_bits
+            )
+        # Ghi các lựa chọn khác mặc định vào tên, để kết quả không đè lên nhau.
+        extra = f"_v{args.value_bits}bit" if args.value_bits else ""
+        extra += f"_g{args.group}" if args.group != 64 else ""
+        extra += f"_r{args.recent}" if args.recent else ""
+        runs = {f"{args.method}_{b}bit{extra}": partial(make, b) for b in args.bits}
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     print(f"{args.model} | {info['device']} | {dtype}")
     print(
-        f"{'cách nén':<12} {'context':>8} {'perplexity':>11} {'tìm kim':>8} "
+        f"{'cách nén':<22} {'context':>8} {'perplexity':>11} {'tìm kim':>8} "
         f"{'cache MiB':>10} {'token/s':>8}"
     )
     for name, make_cache in runs.items():
@@ -97,7 +111,7 @@ def main() -> None:
             report = {"method": name, **info, "results": results}
             out.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
             print(
-                f"{name:<12} {context:>8} {row['perplexity']:>11.2f} "
+                f"{name:<22} {context:>8} {row['perplexity']:>11.2f} "
                 f"{row['needle_accuracy']:>8.0%} {row['cache_mib']:>10.1f} "
                 f"{row['write_tokens_per_s']:>8.1f}",
                 flush=True,

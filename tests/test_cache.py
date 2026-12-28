@@ -82,3 +82,23 @@ def test_kivi_chan_duoc_outlier_o_cot_cua_key():
         return (out - keys)[..., others].abs().mean()
 
     assert error(kivi_cache) < error(simple_cache) / 5
+
+
+def test_giu_lai_token_moi_nhat_o_fp16():
+    keys, values = random_kv(200)
+    layer = QuantizedLayer(2, 16, PER_CHANNEL, PER_TOKEN, recent=32)
+    for t in range(200):
+        out_keys, out_values = layer.update(keys[:, :, t : t + 1], values[:, :, t : t + 1])
+        kept = min(t + 1, 32)
+        assert layer.get_seq_length() == t + 1
+        assert torch.equal(out_keys[:, :, -kept:], keys[:, :, t + 1 - kept : t + 1])
+        assert torch.equal(out_values[:, :, -kept:], values[:, :, t + 1 - kept : t + 1])
+    assert layer.old_keys.tokens == 160  # (200 - 32) làm tròn xuống theo nhóm 16
+
+
+def test_value_dung_so_bit_rieng():
+    keys, values = random_kv(64)
+    layer = kivi_cache(4, value_bits=2).layer_class_to_replicate()
+    layer.update(keys, values)
+    assert layer.old_keys.stored.bits == 4
+    assert layer.old_values.stored.bits == 2
